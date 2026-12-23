@@ -1,0 +1,6 @@
+fastapi==0.163.2
+uvicorn==0.54.0
+playwright==1.52.0
+pywebview==6.2.1
+websockets==17.4
+Pillow==13.0.0

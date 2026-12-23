@@ -1,0 +1,261 @@
+{
+  "_comment": "每个键是一组候选定位，按顺序尝试；页面改版只改这里，不改代码。2026-11-25 T1 实测：发表页表单由 wujie 微前端渲染在 <wujie-app> 的 shadow DOM 里，page.locator 能直接穿透，不需要切 iframe。",
+  "login_check": {
+    "logged_in_text": ["发表视频", "发表动态", "内容管理", "数据概览"],
+    "login_hint": ["登录视频号助手", "微信扫码", "请使用微信"],
+    "qr_css": ["iframe[src*='qrconnect']", ".login-qrcode-wrap"],
+    "_qr_note": "2026-11-25 实测：login.html 的二维码是 open.weixin.qq.com/connect/qrconnect 的 iframe，外层 .login-qrcode-wrap",
+    "relogin_text": ["重新登录", "登录已过期", "登录失效", "请重新登录"]
+  },
+  "profile": {
+    "_note": "2026-11-26 T11 实测（视频号助手首页 /platform，主文档里，不在 wujie shadow 内）：左上资料卡 .finder-info-container 里有头像 img.avatar（wx.qlogo.cn/finderhead）、h2.finder-nickname、.finder-uniq-id（sph 开头的视频号 ID），下面一行「视频 N」「关注者 N」两个 .finder-info-num，关注者那个在 .second-info 里。左下角 .account-info 也有头像和名字，作后备。读不到只显示「未识别」，不影响登录和发布",
+    "ready": [".finder-info-container", ".finder-nickname"],
+    "name": [".finder-nickname", ".account-info .name"],
+    "id": [".finder-uniq-id"],
+    "id_strip": [],
+    "avatar": [".finder-info-container img.avatar", ".account-info img.avatar"],
+    "works": [":not(.second-info) > .finder-info-num"],
+    "fans": [".second-info .finder-info-num"],
+    "count_units": {"万": 10000, "w": 10000, "亿": 100000000}
+  },
+  "works": {
+    "_note": "2026-11-26 T13 实测：「内容管理 → 视频」页 /platform/post/list 打开时，页面自己 POST .../post/post_list（请求体 pageSize=20, currentPage, userpageType=11 视频 / 10 图文），响应 data.list / totalCount / continueFlag。我们只监听页面自己发的这个响应，不主动调接口。定时作品有 effectiveTime（发表时间），立即发的没有。翻页：实测账号只有 3 条，没出现翻页，pager_next / 滚动加载都是未实测的后备",
+    "list_url": "https://channels.weixin.qq.com/platform/post/list",
+    "api_path": "post/post_list",
+    "page_type_key": "userpageType",
+    "video_page_type": 11,
+    "pager_next": ["text=下一页", ".weui-desktop-pagination__nav a:last-child"],
+    "_pager_note": "未实测：作品超过 20 条时先滚动到底部等新响应，没有再点 pager_next；都没有 → 本次只同步到一部分（complete=0），不标删除"
+  },
+  "comment": {
+    "_note": "2026-11-26 T16 实测（只读）：「互动管理 → 评论」评论管理页。左边是作品列表（.feed-title / .feed-time，最新在前，页面自己 POST .../post/post_list userpageType=13 pageSize=10）；点一条作品，页面 POST .../comment/comment_list，请求体里的 exportId 就是 tasks.remote_id；同时会发 comment/update_feed_comment opType=1（推测是把这条的评论标为已读，不改内容）。右边「写评论」→ 出现 textarea.create-input（占位「发表评论」）+「评论」「取消」，空的时候「评论」带 disabled class",
+    "list_url": "https://channels.weixin.qq.com/platform/interaction/comment",
+    "menu_path": ["text=互动管理", "text=评论"],
+    "feed_item": [".feed-title"],
+    "list_api": "comment/comment_list",
+    "export_key": "exportId",
+    "write_btn": [".tag-wrap.primary:has-text('写评论')", "text=写评论"],
+    "input": ["textarea.create-input", "textarea[placeholder='发表评论']"],
+    "submit_btn": [".comment-create-wrap .tag-wrap.primary", ".comment-create-wrap >> text=评论"],
+    "submit_disabled_class": "disabled",
+    "create_api_exclude": ["comment_list", "update_feed_comment"],
+    "_create_note": "2026-11-26 真实评论一次实测：直接进 list_url 能出列表；「写评论」的文字被外层 .tag-wrap.primary 挡住点不到，要点外层；提交接口是 POST .../comment/create_comment，请求体 content + exportId，回包 errCode=0 + data.commentId。create_api 为空时按「路径含 /comment/、不是列表 / 标已读」认（只看路径：很多无关请求的 query 里带着当前页地址）",
+    "create_api": "comment/create_comment",
+    "max_len": 500,
+    "_max_len_note": "textarea 没有 maxlength 属性，500 是保守上限，未实测平台真实上限"
+  },
+  "post": {
+    "url_keyword": "/platform/post/create",
+    "entry_text": ["发表视频", "发表动态"],
+    "file_input": ["input[type=file][accept*='video']", "input[type=file]"],
+    "desc_box": ["div.input-editor[contenteditable]", "div[data-placeholder='添加描述']", "div[contenteditable]"],
+    "_desc_note": "contenteditable，fill() 实测可用；话题在描述里输入「#词」后按空格自动成为 span.hl.topic，不用点候选",
+    "topic_chip": ["span.hl.topic"],
+    "title_box": ["input[placeholder*='短标题']"],
+    "_cover_note": "2026-11-26 T12 实测（传了 64KB 测试视频，只换封面没发表）：转码完成后「封面预览」显示 3:4 竖版封面 img.cover-img-vertical，「编辑」按钮 .edit-btn 是悬停浮层，直接点会被图片挡住，要先悬停 .vertical-cover-wrap 或派发 click。弹窗 .edit-cover-dialog（标题「编辑封面」）：左边裁剪区（croppie），下面「从视频中选择封面」帧条 + 右侧「上传封面」= .single-cover-uploader-wrap 里的 input[type=file]（accept image/jpeg,image/jpg,image/png）；传图后裁剪区按 3:4 显示；底部「取消」「确认」。点确认后弹窗关闭，预览图换成新上传的 CDN 地址（src 变化），这就是判断成功的依据",
+    "cover_preview_img": [".cover-preview-wrap img.cover-img-vertical", ".cover-preview-wrap img"],
+    "cover_hover": [".cover-preview-wrap .vertical-cover-wrap"],
+    "cover_edit_btn": [".cover-preview-wrap .edit-btn"],
+    "cover_dialog": [".edit-cover-dialog .weui-desktop-dialog"],
+    "cover_file_input": [".edit-cover-dialog .single-cover-uploader-wrap input[type=file]", ".single-cover-uploader-wrap input[type=file]"],
+    "cover_confirm": [".edit-cover-dialog .cover-set-footer button.weui-desktop-btn_primary"],
+    "cover_cancel": [".edit-cover-dialog .cover-set-footer button.weui-desktop-btn_default"],
+    "short_title_error": [".post-short-title-wrap .error-title"],
+    "_short_title_note": "2026-11-26 T8 实测：短标题 6~16 字（英文/数字按半个字算上限，下限按字符数）；符号只支持书名号、引号、冒号、加号、问号、百分号、℃，逗号用空格代替。不合规时输入框下出现 .error-title 且发表按钮置灰。以页面提示为准",
+    "location_row": [".form-item:has(.label:text-is('位置'))"],
+    "location_display": [".position-display"],
+    "location_current": [".position-display .location-name"],
+    "location_search": ["input[placeholder*='搜索附近位置']"],
+    "location_option": [".location-item"],
+    "location_none_text": ["不显示位置"],
+    "_location_note": "位置默认按 IP 自动填城市；不填位置时必须主动选「不显示位置」",
+    "location_text": ["位置"],
+    "collection_text": ["选择合集"],
+    "collection_display": [".post-album-display"],
+    "collection_current": [".post-album-display .collection-text", ".post-album-display .display-text"],
+    "collection_panel": [".post-album-wrap .filter-wrap"],
+    "collection_option": [".post-album-wrap .filter-wrap .option-item"],
+    "collection_option_name": [".name"],
+    "collection_none_text": ["选择合集"],
+    "_collection_note": "2026-11-26 T8 实测（建了测试合集「大o狗测试合集」，测完已删）：点 .post-album-display 展开 .filter-wrap；每个选项 .option-item 里是 .name（合集名）+ .desc（「共N个内容」），比对只能用 .name。未选时显示 .display-text「选择合集」；选中后 .display-text 消失，换成 .collection-text（合集名 + 清除图标）。下拉数据来自 collection/get_collection_list，每页 20 个，超过 20 个合集时后面的要滚动加载（未测）。新建走 collection/create_collection，标题最多 10 字、建后不可改。程序不会新建合集：找不到同名合集就失败不发",
+    "link_text": ["选择链接"],
+    "activity_display": [".post-activity-wrap .activity-display"],
+    "activity_current": [".post-activity-wrap .activity-display .activity-name", ".post-activity-wrap .activity-display .not-involve"],
+    "activity_search": ["input[placeholder*='搜索活动']"],
+    "activity_option": [".activity-filter-wrap .option-item"],
+    "activity_option_name": [".name"],
+    "activity_option_creator": [".creator-name"],
+    "activity_none_text": ["不参与活动"],
+    "_activity_note": "2026-11-26 T8 实测：点 .activity-display 展开，默认只有「不参与活动」；在「搜索活动」里输入关键词后出现 .option-item，里面 .creator-name「发起者 · 」+ .name「活动名」。选中后显示 .activity-name「发起者 · 活动名」",
+    "schedule_radio": [".post-time-wrap input[type=radio]"],
+    "schedule_text": ["定时"],
+    "schedule_off_radio": [".post-time-wrap input[type=radio][value='0']"],
+    "schedule_on_radio": [".post-time-wrap input[type=radio][value='1']"],
+    "schedule_off_label": [".post-time-wrap label:has(input[type=radio][value='0'])"],
+    "schedule_on_label": [".post-time-wrap label:has(input[type=radio][value='1'])"],
+    "schedule_input": [".post-time-wrap input[placeholder='请选择发表时间']", ".post-time-wrap .weui-desktop-picker__value_input input"],
+    "schedule_day_panel": [".post-time-wrap .weui-desktop-picker__dd:not(.weui-desktop-picker__dd__time)"],
+    "schedule_time_panel": [".post-time-wrap .weui-desktop-picker__dd__time"],
+    "schedule_month_label": [".weui-desktop-picker__panel__hd .weui-desktop-picker__panel__label"],
+    "schedule_next_month": [".weui-desktop-picker__panel__hd .weui-desktop-btn__icon__right"],
+    "schedule_prev_month": [".weui-desktop-picker__panel__hd .weui-desktop-btn__icon__left"],
+    "schedule_day_cell": ["a:not(.weui-desktop-picker__faded)"],
+    "schedule_time_input": ["input[placeholder='请选择时间']"],
+    "schedule_hour_item": [".weui-desktop-picker__time__hour li"],
+    "schedule_minute_item": [".weui-desktop-picker__time__minute li"],
+    "schedule_disabled_class": "weui-desktop-picker__disabled",
+    "schedule_blur_target": [".post-time-wrap .label"],
+    "blur_target": [".post-time-wrap .label"],
+    "_schedule_note": "2026-11-26 T6 实测：单选 value=0 不定时 / 1 定时；选定时后出现「发表时间」只读输入框，点开是日历（可翻月）+ 时间框（点开是 时 00~23、分 00~59 两列）。依次点 日→时→分 后输入框即为「YYYY-MM-DD HH:MM」，点 .label 收起。可选范围：页面加载时刻 ~ 30 天后（11-26 打开可选到 12-26）；禁用项带 schedule_disabled_class。浏览器按 Asia/Shanghai 跑，面板里就是北京时间。",
+    "cover_edit": [".edit-btn"],
+    "cover_text": ["编辑"],
+    "original_checkbox": [".declare-original-checkbox input[type=checkbox]"],
+    "original_text": ["声明原创"],
+    "original_wrap": ".ant-checkbox",
+    "original_on_class": "ant-checkbox-checked",
+    "mark_select": [".mark-tag-select"],
+    "mark_ai_option": [".mark-tag-options .mark-tag-option:has-text('含AI生成内容')"],
+    "mark_ai_text": ["含AI生成内容"],
+    "original_dialog_text": ["原创声明须知"],
+    "submit_btn": ["发表"],
+    "submit_btn_css": ["button.weui-desktop-btn_primary:text-is('发表')"],
+    "submit_disabled_class": "weui-desktop-btn_disabled",
+    "_submit_note": "按钮不用 disabled 属性，is_enabled() 恒为 True；要看 class 里有没有 submit_disabled_class",
+    "draft_btn": ["button:text-is('保存草稿')"],
+    "_draft_note": "2026-11-26 T8 实测：点「保存草稿」调 post/post_draft，成功 errCode=0 并返回 data.objectId（草稿 id）；页面停在发表页、无跳转。页面明确提示「使用定时发表将无法保存草稿」。草稿箱 /platform/post/draftListManager，列表接口 post/get_draft_list，项含 objectId 与 desc.description / desc.shortTitle[0].shortTitle / desc.event.eventName；删除接口 post/del_draft",
+    "upload_done_text": ["删除"],
+    "progress_text": ["上传中", "处理中", "转码"],
+    "upload_error_text": ["上传失败", "格式不支持", "文件过大"],
+    "desc_box_wrap": [".post-desc-box"],
+    "desc_quick_btns": [".quick-btns"],
+    "toast_css": [".weui-desktop-toast", "[class*='toast']", ".weui-desktop-tips"],
+    "dialog_css": [".weui-desktop-dialog__wrp:visible .weui-desktop-dialog", "[role=dialog]:visible"],
+    "verify_text": ["本人验证", "安全验证", "身份验证", "扫码验证", "管理员验证", "人脸验证", "实名验证", "扫码确认"],
+    "success_text": ["发表成功", "发布成功", "已发表", "已提交审核", "审核中"],
+    "_desc_limit_note": "2026-11-25 实测：描述超过 1000 字时描述框下方提示「描述超过1000字限制」，发表按钮置灰",
+    "error_text": ["失败", "错误", "超出", "超过", "限制", "不能为空", "请上传", "过长", "不超过", "频繁", "违规"],
+    "_result_note": "成功/失败文案只在 toast 和弹窗里匹配，不扫整页（列表页旧作品的「审核失败」会误判）",
+    "list_url_keyword": ["/platform/post/list"],
+    "api": {
+      "create": "/post/post_create",
+      "list": "/post/post_list",
+      "draft": "/post/post_draft",
+      "draft_list": "/post/get_draft_list",
+      "_note": "2026-11-25 实测：post_create 成功返回 errCode=0 不带 id；post_list 项含 objectId/createTime/desc.description/desc.media[0].fileSize"
+    },
+    "list_title_text": ["内容管理", "视频管理"]
+  },
+  "creator": {
+    "_comment": "抖音 / 快手 / 小红书共用（部分定位参考 social-auto-upload，MIT，见 docs/第三方许可.txt）。*_re 是正则。还没有在真实账号上发成功过，页面改版只改这里。",
+    "login_re": "扫码登录|短信登录|扫一扫登录|手机号登录|验证码登录|密码登录|立即登录|微信扫码",
+    "login_url_re": "login|passport",
+    "verify_re": "安全验证|身份验证|实名验证|拖动.{0,6}滑块|获取验证码|请输入.{0,6}验证码|请完成.{0,6}验证",
+    "verify_frame_re": "captcha|verifycenter|secsdk",
+    "never_click_re": "^\\s*(立即|定时|确认|一键)?(发布|发表|投稿)(作品|视频|笔记)?\\s*$",
+    "file_input": "input[type=\"file\"]",
+    "guide_btn": [
+      "button:has-text(\"我知道了\")",
+      "button:text-is(\"跳过\")"
+    ],
+    "guide_layers": ".shepherd-element,.shepherd-modal-overlay-container,#react-joyride-portal,.react-joyride__spotlight",
+    "upload_fail_re": "上传失败",
+    "ai_option_re": "^\\s*(笔记|作品|内容|视频)?(含|包含|由|为).{0,4}AI.{0,2}(生成|合成|创作).{0,4}$",
+    "ai_option_label": "xpath=ancestor-or-self::label[1]",
+    "ai_confirm": [
+      "[class*=\"modal\"] button:has-text(\"确定\"), [role=\"dialog\"] button:has-text(\"确定\")",
+      "[class*=\"modal\"] button:has-text(\"确认\"), [role=\"dialog\"] button:has-text(\"确认\")",
+   "[class*=\"modal\"] button:has-text(\"确 定\"), [role=\"dialog\"] button:has-text(\"确 定\")",
+   "[class*=\"modal\"] button:has-text(\"确 认\"), [role=\"dialog\"] button:has-text(\"确 认\")"
+    ],
+    "publish_name": "发布",
+    "cover_skip": ["暂不设置"],
+  "disabled_class": "disabled"
+  },
+  "douyin": {
+    "login_refresh": "#douyin_login_comp_scan_code_qrcode_expired p:has-text(\"点击刷新\")",
+    "login_qr": "#douyin_login_comp_scan_code_qrcode img[aria-label=\"二维码\"]",
+    "title": "input[placeholder*=\"填写作品标题\"]",
+    "editor": "div.zone-container[contenteditable=\"true\"]",
+    "uploaded_re": "重新上传|上传成功|替换视频",
+    "done_url_re": "creator\\.douyin\\.com/creator-micro/content/manage",
+    "ai_entry": [
+      "请选择自主声明",
+      "添加自主声明",
+      "自主声明",
+      "作品声明"
+    ],
+    "cover_entry_text": [
+      "编辑封面",
+      "选择封面",
+      "设置封面"
+    ],
+    "cover_empty_text": "选择封面",
+  "cover_dialog": "div.dy-creator-content-modal",
+    "cover_file": [
+      ".semi-upload:has(.semi-upload-drag-area-main-text) input.semi-upload-hidden-input",
+      "input.semi-upload-hidden-input"
+    ],
+    "cover_ok": [
+      "完成"
+    ]
+  },
+  "kuaishou": {
+    "login_refresh": ".qrcode-status-timeout p.qrcode-refresh",
+    "login_qr": ".qr-login .qrcode img[alt=\"qrcode\"]",
+    "editor": "xpath=//*[contains(text(),\"描述\")]/following::*[@contenteditable=\"true\"][1]",
+    "upload_btn": "button[class^='_upload-btn']",
+    "uploading_re": "上传中",
+    "done_url_re": "cp\\.kuaishou\\.com/article/manage",
+    "login_steps": [
+      "a.login:has-text(\"立即登录\")",
+      ".platform-switch.platform-switch-pc"
+    ],
+    "ai_entry": [
+      "作者声明"
+    ],
+    "ai_entry_box": "xpath=following::*[contains(@class,\"ant-select-selector\")][1]",
+    "cover_label": "span:has-text(\"封面设置\")",
+    "cover_box": "xpath=(../following-sibling::div[1]//div)[1]",
+    "cover_dialog": "div[role=\"document\"].ant-modal",
+    "cover_tab_text": "上传封面",
+    "cover_file": [
+      "input[type=\"file\"]"
+    ],
+    "cover_ok": [
+      "确认",
+      "确定"
+    ]
+  },
+  "xiaohongshu": {
+    "login_refresh": "button:has-text(\"刷新\")",
+    "login_qr": ":text(\"APP扫一扫登录\")",
+    "title": "input[placeholder*=\"填写标题\"]",
+    "editor": "div.tiptap[contenteditable=\"true\"], div.ql-editor[contenteditable=\"true\"], [contenteditable=\"true\"]:has(p[data-placeholder*=\"正文\"])",
+    "topic_item": "#creator-editor-topic-container .item",
+    "uploaded_re": "重新上传|上传成功|替换视频",
+    "done_url_re": "creator\\.xiaohongshu\\.com/publish/success",
+    "login_steps": [
+      ".sso-login-wrapper:has(:text(\"短信登录\"):visible) img"
+    ],
+    "ai_entry": [
+      "添加内容类型声明",
+      "内容类型声明",
+      "笔记内容声明"
+    ],
+    "cover_hover": "div.cover-plugin-preview div.default",
+  "cover_entry": ["div.cover-plugin-preview .cover-edit-entry-text", 
+      "div.upload-cover",
+      "div.cover-plugin-preview div.default.pointer"
+    ],
+    "cover_dialog": "div.d-modal:visible",
+    "cover_tab_text": "上传封面",
+    "cover_file": [
+      "input[type=\"file\"][accept*=\"image\"]"
+    ],
+    "cover_file_last": true,
+    "cover_ok": [
+      "确定",
+      "完成"
+    ]
+  }
+}

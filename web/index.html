@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>大o狗分发版</title>
+<script>/* T10：主题在样式加载前就定下来，避免先白后黑闪一下 */
+(function(){var t=localStorage.getItem("theme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";})();</script>
+<link rel="icon" href="/static/dog.png" />
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<div class="app">
+  <!-- T10 顶部导航：模块 -->
+  <header class="topbar">
+    <div class="logo"><img src="/static/dog.png" alt="" />大o狗分发版</div>
+    <nav class="nav" id="nav">
+      <button class="nav-item active" data-mod="home"><i>▦</i>首页</button>
+      <button class="nav-item" data-mod="accounts"><i>◎</i>账号管理</button>
+      <button class="nav-item" data-mod="publish"><i>➤</i>一键发布</button>
+      <button class="nav-item" data-mod="works"><i>▶</i>作品管理</button>
+      <button class="nav-item" data-mod="monitor"><i>◉</i>数据监控</button>
+      <button class="nav-item" data-mod="stats"><i>◔</i>数据统计</button>
+      <button class="nav-item" data-mod="settings"><i>⚙</i>设置</button>
+    </nav>
+    <div class="top-right">
+      <a href="#" class="worker" id="workerBadge" data-go="publish/run" title="点这里看正在发哪一条">队列已停止</a>
+      <button class="btn primary sm" id="btnWorker">启动队列</button>
+      <span class="ver" id="appVersion"></span>
+    </div>
+  </header>
+  <!-- T5 首启引导：缺 Chrome / 还没账号时出现 -->
+  <div class="banners" id="banners"></div>
+
+  <div class="body">
+    <!-- ================= 首页 ================= -->
+    <section class="module active" id="mod-home">
+      <div class="page home">
+        <div class="home-main">
+          <div class="card">
+            <div class="card-title">概览 <span class="spacer"></span><span class="hint" id="homeUpdated"></span></div>
+            <div class="stat-grid">
+              <button class="stat tap" data-go="accounts" title="查看全部账号"><div class="k">账号数</div><div class="v" id="stAccounts">0</div><div class="s" id="stAccountsSub"></div></button>
+              <button class="stat tap" data-go="works/list" title="查看作品列表"><div class="k">作品总数</div><div class="v" id="stWorks">—</div><div class="s"></div></button>
+              <button class="stat tap" data-go="stats:fans" title="查看粉丝变化"><div class="k">粉丝总数</div><div class="v" id="stFans">—</div><div class="s"></div></button>
+              <button class="stat tap" data-go="publish/assets" title="打开素材库"><div class="k">素材</div><div class="v" id="stAssets">0</div><div class="s" id="stAssetsSub"></div></button>
+              <button class="stat tap" data-go="publish/tasks:pending" title="查看待执行的任务"><div class="k">待执行任务</div><div class="v" id="stPending">0</div><div class="s" id="stPendingSub"></div></button>
+              <button class="stat tap" data-go="publish/tasks:today" title="查看今天完成的任务"><div class="k">今天完成</div><div class="v ok" id="stDoneToday">0</div><div class="s" id="stFailToday"></div></button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title">需要处理</div>
+            <div id="homeTodo" class="todo"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">常见问题 <span class="hint">点一个问题，看详细用法</span></div>
+            <div id="homeHelp" class="helpgrid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 账号管理 ================= -->
+    <section class="module" id="mod-accounts">
+      <aside class="side">
+        <div class="side-head">
+          <button class="btn primary sm" id="btnAddAccount">＋ 添加账号</button>
+          <button class="btn ghost sm" id="btnAddGroup">＋ 分组</button>
+          <button class="btn ghost sm" id="btnRefresh" title="刷新">⟳</button>
+        </div>
+        <div class="search"><input id="q" placeholder="搜索：名称 / 视频号 ID / 备注" /><div class="hint">点账号，右边打开它的后台。点右键可以改名、换分组</div></div>
+        <div class="accounts" id="accountList"></div>
+      </aside>
+      <div class="accmain">
+      <div class="tabs" id="accTabs"></div>
+      <div class="backwrap" id="backWrap" hidden>
+        <div class="navbar"><button data-nav="back" title="后退">←</button><button data-nav="forward" title="前进">→</button><button data-nav="reload" title="刷新">⟳</button><button data-nav="home" title="回到后台首页">⌂</button>
+          <span class="addr" id="backUrl"></span><span class="hint">Ctrl + 滚轮可以缩放</span></div>
+        <div class="backview" id="backView"><div id="backMsg"></div></div>
+      </div>
+      <div class="page" id="accInfo">
+        <div class="card" id="accDetail"></div>
+        <div class="card">
+          <div class="card-title">全部账号 <span class="hint" id="accTableHint"></span></div>
+          <table class="table">
+            <thead><tr><th>平台</th><th>账号</th><th>视频号 ID</th><th>关注者</th><th>视频</th><th>分组</th><th>登录状态</th><th>登录于</th><th>运行</th><th>操作</th></tr></thead>
+            <tbody id="accTable"></tbody>
+          </table>
+          <div class="hint">视频号规则：同一个微信只能让一个视频号保持登录，视频号助手最长约 24 小时在线，过期要重新扫码。</div>
+        </div>
+      </div>
+      </div>
+    </section>
+
+    <!-- ================= 一键发布 ================= -->
+    <section class="module" id="mod-publish">
+      <aside class="subnav" data-mod="publish">
+        <button class="sub active" data-sub="batch">▷ 发视频</button>
+        <button class="sub" data-sub="run">◉ 正在发布</button>
+        <button class="sub" data-sub="assets">▣ 素材库</button>
+        <button class="sub" data-sub="tasks">☰ 任务记录</button>
+        <button class="sub" data-sub="drafts">✉ 本地草稿箱</button>
+        <button class="sub" data-sub="taskstats">▥ 任务统计</button>
+      </aside>
+      <div class="page">
+        <!-- 发视频：一个或多个账号、视频都从这里发 -->
+        <div class="subpage active" id="sub-publish-batch">
+          <div class="card">
+            <div class="card-title">选择账号 <span class="hint" id="accPickCount"></span>
+              <span class="spacer"></span>
+              <button class="btn ghost sm" id="btnAccAll">全选已登录</button>
+              <button class="btn ghost sm" id="btnAccNone">清空</button>
+            </div>
+            <div class="acc-pick" id="accPick"></div>
+            <details class="ov" id="ovBox">
+              <summary>按账号单独设置描述 / 话题（可选） <span class="hint" id="ovCount"></span></summary>
+              <div class="hint">留空 = 用下面的通用设置。单独描述优先级最高（高于同名文本和多条轮换），也可写 {标题}。</div>
+              <div id="ovList"></div>
+            </details>
+          </div>
+          <div class="card">
+            <div class="card-title">选择视频 <span class="hint" id="assetCount"></span></div>
+            <div class="picker">
+              <button type="button" class="plus" data-drop="batch" data-pick="batch"><i>＋</i><b>把视频拖到这里</b><span>或点一下选文件，也可以拖整个文件夹</span></button>
+              <div class="pickside">
+                <details class="combo" id="assetCombo"><summary>从素材库选择</summary>
+                  <div class="combo-pop"><div class="combo-bar"><button type="button" class="btn ghost sm" id="btnAssetAll">全选</button>
+                    <button type="button" class="btn ghost sm" id="btnAssetNone">清空</button></div><div id="assetMenu"></div></div></details>
+                <div class="asset-pick" id="assetPick"></div>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title">分发与间隔</div>
+            <div class="row">
+              <label class="field"><span>分发方式</span>
+                <select id="mode">
+                  <option value="all">每个账号都发全部素材</option>
+                  <option value="one_to_one">一对一（第 1 个素材→第 1 个账号…）</option>
+                  <option value="even">均分（素材轮流分给账号，每个只发一次）</option>
+                </select>
+              </label>
+              <label class="field"><span>账号间隔（秒，随机）</span>
+                <span class="pair"><input id="gapMin" type="number" min="30" placeholder="30" /> ~ <input id="gapMax" type="number" min="30" placeholder="120" /></span>
+              </label>
+              <label class="field"><span>同号间隔（分钟）</span>
+                <input id="sameGap" type="number" min="5" placeholder="10" title="同一账号两次发表至少隔这么久；定时发布时按它把同账号的后几条往后顺延" />
+              </label>
+            </div>
+            <div class="hint">账号间隔：任意两条任务之间随机等待，最少 30 秒。同号间隔：同一账号两次发表之间至少隔这么久，最少 5 分钟；填了定时的话，同账号第 2、3…条的定时会按它自动往后顺延。</div>
+          </div>
+          <div class="card">
+            <div class="card-title">发布内容</div>
+            <label class="field"><span>标题 <i class="hint">抖音、快手、小红书用；视频号用下面的短标题</i></span>
+              <input id="title" placeholder="可留空 = 用素材标题；可写 {标题}。抖音 30 字、小红书 20 字，超出会缩短；快手放在描述第一行" />
+            </label>
+            <label class="field"><span>描述</span>
+              <textarea id="descr" rows="4" placeholder="视频描述，视频号规则内尽量自然。可写 {标题}，会换成各素材自己的标题。&#10;想准备多条轮换：每条之间单独一行写 ---"></textarea>
+            </label>
+            <div class="row opts">
+              <label class="field narrow"><span>多条描述怎么分 <i class="hint" id="descrCount"></i></span>
+                <select id="descrPick">
+                  <option value="order">按顺序轮流</option>
+                  <option value="random">随机（每轮不重复）</option>
+                </select>
+              </label>
+              <label class="check"><input type="checkbox" id="useSidecar" /> 读取素材旁边同名的 .txt / .md 当描述（如 1.mp4 → 1.txt；找不到就用上面的描述）</label>
+              <label class="check"><input type="checkbox" id="topicsFromDescr" /> 把描述里的 #话题 提取到话题</label>
+            </div>
+            <label class="field"><span>话题</span>
+              <input id="topics" placeholder="#话题1 #话题2" />
+            </label>
+            <div class="field"><span>封面（可留空）</span>
+              <div class="coverline"><button type="button" class="plus sm" data-drop="cover" data-pick="cover"><i>＋</i><b>把图片拖到这里</b><span>或点一下选图片，jpg / png</span></button>
+                <div class="hint" id="coverInfo"></div><input type="hidden" id="cover" /></div>
+            </div>
+            <details class="optbox" id="optBox"><summary><b>发布选项</b><span class="hint" id="optSum"></span></summary>
+              <div class="hint" id="optNone">先在上面选账号，这里会列出对应平台的选项。</div>
+              <div class="optgrp" id="optSph"><div class="gt"><img class="pi" src="/static/platforms/sph.svg" alt="" />视频号</div>
+                <div class="row">
+                  <label class="field"><span>短标题 <i class="hint" id="shortTitleHint"></i></span>
+                    <input id="shortTitle" maxlength="32" placeholder="可留空；6~16 字，可写 {标题}；符号只能用书名号、引号、冒号、加号、问号、%、℃" /></label>
+                  <label class="field"><span>定时（北京时间）<i class="hint" id="bjNow"></i></span><input id="publishAt" title="由视频号平台到点发出，本机可关机" placeholder="留空=立即；如 2026-11-27 20:00（10 分钟后 ~ 30 天内）" /></label>
+                </div>
+                <div class="row">
+                  <label class="field"><span>合集</span><input id="collection" placeholder="可留空；填已有合集的名字（不会新建）" /></label>
+                  <label class="field"><span>活动</span><input id="activity" placeholder="可留空；活动名，重名时写「发起者 · 活动名」" /></label>
+                  <label class="field"><span>位置</span><input id="location" placeholder="可留空" /></label>
+                </div>
+                <label class="field"><span>首条评论</span>
+                  <input id="comment" maxlength="500" placeholder="发表成功后以作者身份评论这一句；可写 {标题}。定时作品到点后在任务记录里补发；不能和只存草稿同用" /></label>
+                <label class="check"><input type="checkbox" id="original" /> 声明原创 <i class="hint">发的时候会停下，要你在视频号页面里点一次同意</i></label>
+                <div data-optp="sph"><label class="check"><input type="checkbox" data-po="ai" /> 含 AI 生成内容（帮你在「视频标注」里选上）</label></div>
+                <label class="check"><input type="checkbox" id="asDraft" /> 只存草稿，不发表（存到视频号后台「草稿箱」，以后自己去点发表；不能和定时同用）</label>
+              </div>
+              <div class="optgrp" data-optp="douyin"><div class="gt"><img class="pi" src="/static/platforms/douyin.png" alt="" />抖音</div>
+                <label class="check"><input type="checkbox" data-po="ai" /> 含 AI 生成内容（帮你勾上平台的 AI 声明）</label>
+                <label class="check"><input type="checkbox" data-po="fit" checked /> 适配竖屏画面（横的视频补虚化边，不裁切；合适的不动）</label>
+              </div>
+              <div class="optgrp" data-optp="kuaishou"><div class="gt"><img class="pi" src="/static/platforms/kuaishou.png" alt="" />快手</div>
+                <label class="check"><input type="checkbox" data-po="ai" /> 含 AI 生成内容（帮你勾上平台的 AI 声明）</label>
+                <label class="check"><input type="checkbox" data-po="fit" checked /> 适配竖屏画面（横的视频补虚化边，不裁切；合适的不动）</label>
+              </div>
+              <div class="optgrp" data-optp="xiaohongshu"><div class="gt"><img class="pi" src="/static/platforms/xiaohongshu.png" alt="" />小红书</div>
+                <label class="check"><input type="checkbox" data-po="ai" /> 含 AI 生成内容（帮你勾上平台的 AI 声明）</label>
+                <label class="check"><input type="checkbox" data-po="fit" checked /> 适配竖屏画面（横的视频补虚化边，不裁切；合适的不动）</label>
+              </div>
+            </details>
+            <div class="row end">
+              <span class="hint" id="publishHint"></span>
+              <span class="hint" id="draftHint"></span>
+              <button class="btn ghost" id="btnSaveDraft" title="把这整张表单存到本机「本地草稿箱」，以后一键载入；不会发到视频号">存为本地草稿</button>
+              <button class="btn primary" id="btnPublish">预览发布计划</button>
+            </div>
+          </div>
+          <!-- T7：先预览再排队 -->
+          <div class="card" id="planCard" hidden>
+            <div class="card-title">发布计划 <span class="hint" id="planSummary"></span></div>
+            <table class="table">
+              <thead><tr><th>顺序</th><th>账号</th><th>素材</th><th>怎么发</th><th>描述</th><th>话题 / 短标题 / 封面</th></tr></thead>
+              <tbody id="planBody"></tbody>
+            </table>
+            <div class="row end">
+              <span class="planask" id="planAsk"></span>
+              <button class="btn ghost" id="btnPlanCancel">返回修改</button>
+              <button class="btn ghost" id="btnPlanQueue">确认，先排着</button>
+              <button class="btn primary" id="btnPlanOk">确认，开始发</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 素材库 -->
+        <div class="subpage" id="sub-publish-assets">
+          <div class="card">
+            <div class="card-title">素材库 <span class="hint" id="assetLibCount"></span></div>
+            <button type="button" class="plus wide" data-drop="library" data-pick="library"><i>＋</i><b>把视频或文件夹拖到这里</b><span>自动识别在哪个文件夹。点一下也可以选文件</span></button>
+            <div class="hint">只记住文件在哪，不复制；发布完成前不要移动、改名或删除原文件。</div>
+            <div id="assetGrid"></div>
+          </div>
+        </div>
+
+        <!-- 正在发布：平台页面由 dock.py 放到 #runView 的位置 -->
+        <div class="subpage" id="sub-publish-run">
+          <div class="runlist" id="runList"></div>
+          <div class="backview" id="runView"><div id="runMsg"></div></div>
+        </div>
+
+        <!-- 任务记录 -->
+        <div class="subpage" id="sub-publish-tasks">
+          <div class="card">
+<div class="card-title">任务记录
+              <select id="taskFilter"><option value="">全部</option><option value="pending">待执行</option><option value="today">今天完成</option><option value="failed">失败</option></select>
+              <span class="spacer"></span>
+              <span class="hint" id="taskSelHint"></span>
+              <button class="btn ghost sm" data-bulk="pause" title="只对「排队中」的任务有效">暂停</button>
+              <button class="btn ghost sm" data-bulk="resume" title="把「已暂停」的放回队列">继续</button>
+              <button class="btn ghost sm" data-bulk="cancel" title="不再发，正在上传、填写的也能停；以后可以「重发」">取消</button>
+              <button class="btn ghost sm" data-bulk="resend" title="失败 / 已取消 / 已暂停的重新排队；「结果未确认」的不会重发">重发</button>
+            </div>
+            <table class="table">
+              <thead><tr><th><input type="checkbox" id="taskAll" title="全选" /></th><th>#</th><th>账号</th><th>素材</th><th>状态</th><th>尝试</th><th>说明</th><th>操作</th></tr></thead>
+              <tbody id="taskBody"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-title">日志 <span class="hint" id="logTask"></span></div>
+            <pre class="logs" id="logs">点任务行的「日志」查看</pre>
+          </div>
+        </div>
+
+        <div class="subpage" id="sub-publish-drafts">
+          <div class="card">
+            <div class="card-title">本地草稿箱 <span class="hint">「发视频」页点「存为本地草稿」存进来；只在本机，和视频号后台的草稿箱无关</span></div>
+            <table class="table">
+              <thead><tr><th>名称</th><th>账号</th><th>素材</th><th>描述</th><th>更新时间</th><th>操作</th></tr></thead>
+              <tbody id="draftTable"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="subpage" id="sub-publish-taskstats">
+          <div class="card">
+            <div class="card-title">任务统计
+              <span class="spacer"></span>
+              <select id="tsDaysSel"><option value="7">最近 7 天</option><option value="14" selected>最近 14 天</option><option value="30">最近 30 天</option></select>
+              <button class="btn ghost sm" id="btnTsRefresh">刷新</button>
+            </div>
+            <div class="stat-grid" id="tsTiles"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">每天完成 / 失败 <span class="hint">按任务最后更新的日期</span></div>
+            <div class="bars" id="tsDays"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">按账号</div>
+            <table class="table">
+              <thead><tr><th>账号</th><th>完成</th><th>失败</th><th>待执行</th><th>已取消</th><th>合计</th><th>成功率</th><th>最近完成</th></tr></thead>
+              <tbody id="tsAcc"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-title">常见失败原因 <span class="hint">前 5 条</span></div>
+            <div class="todo" id="tsErr"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 作品管理 / 数据监控 / 数据统计 ================= -->
+    <!-- T13：作品管理。数据来自视频号助手「视频管理」页自己加载的列表，只读不改平台 -->
+    <section class="module" id="mod-works">
+      <aside class="subnav" data-mod="works">
+        <button class="sub active" data-sub="list">▶ 作品列表</button>
+        <div class="glist" data-glist></div>
+      </aside>
+      <div class="page">
+        <div class="subpage active" id="sub-works-list">
+          <div class="card">
+            <div class="card-title">作品列表
+              <span class="spacer"></span>
+              <button class="btn ghost sm" id="btnSyncAllStop" hidden>停止</button>
+              <button class="btn primary sm" id="btnWorksSync">同步作品</button>
+            </div>
+            <div class="platbar" data-platbar></div>
+            <div class="acards" id="wkAccounts"></div>
+            <div class="hint" id="wkSyncHint"></div>
+            <div class="row filters">
+              <input id="wkSearch" placeholder="搜索描述 / 短标题" />
+              <select id="wkState">
+                <option value="">全部状态</option><option value="published">已发表</option><option value="scheduled">定时中</option>
+                <option value="disabled">受限</option><option value="gone">平台上已没有</option>
+              </select>
+              <select id="wkSort">
+                <option value="time">按发表时间</option><option value="views">按播放</option><option value="likes">按点赞</option>
+                <option value="comments">按评论</option><option value="forwards">按转发</option>
+              </select>
+            </div>
+            <div class="stat-grid mini" id="wkTiles"></div>
+            <table class="table works">
+              <thead><tr><th>封面</th><th>账号</th><th>描述</th><th>状态</th><th>发表时间（北京）</th><th>播放</th><th>点赞</th><th>评论</th><th>转发</th><th>推荐</th><th>带来关注</th></tr></thead>
+              <tbody id="wkBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- T15：数据监控。流速 = 两次作品同步之间的播放增量折算到每小时；定时刷新在「设置 → 通知」里打开 -->
+    <section class="module" id="mod-monitor">
+      <aside class="subnav" data-mod="monitor">
+        <button class="sub active" data-sub="flow">↗ 播放流速</button>
+        <button class="sub" data-sub="accmon">◎ 账号监控</button>
+        <button class="sub" data-sub="events">🔔 提醒记录</button>
+        <div class="glist" data-glist></div>
+      </aside>
+      <div class="page">
+        <div class="card" id="mnBanner"></div>
+        <div class="subpage active" id="sub-monitor-flow">
+          <div class="card">
+            <div class="card-title">播放流速
+              <span class="spacer"></span>
+              <select id="mnSort">
+                <option value="rate">按流速</option><option value="gain">按增量</option><option value="views">按播放</option><option value="time">按发表时间</option>
+              </select>
+              <button class="btn ghost sm" id="btnMnRefresh">刷新</button>
+            </div>
+            <div class="platbar" data-platbar></div>
+            <div class="acards" id="mnAccounts"></div>
+            <div class="hint">流速 = 最近两次同步之间播放涨了多少，折算成每小时。只同步过一次的作品还算不出来（显示「—」）；两次同步隔不到 5 分钟也不算。</div>
+            <table class="table">
+              <thead><tr><th>账号</th><th>描述</th><th>发表时间（北京）</th><th>播放</th><th>最近增量</th><th>流速（/小时）</th><th>采样</th><th>最近采样</th></tr></thead>
+              <tbody id="mnFlowBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="subpage" id="sub-monitor-accmon">
+          <div class="card">
+            <div class="card-title">账号监控 <span class="hint">开着定时刷新时，到点的账号逐个在后台最小化打开读作品列表；同一时间只开一个</span>
+              <span class="spacer"></span><button class="btn ghost sm" id="btnAmRefresh">刷新</button>
+            </div>
+            <div class="platbar" data-platbar></div>
+            <table class="table">
+              <thead><tr><th>平台</th><th>账号</th><th>登录</th><th>上次检查登录</th><th>上次同步作品</th><th>下次刷新</th><th>最近结果</th></tr></thead>
+              <tbody id="amBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="subpage" id="sub-monitor-events">
+          <div class="card">
+            <div class="card-title">提醒记录
+              <span class="spacer"></span>
+              <label class="chk"><input type="checkbox" id="evUnread" /> 只看未读</label>
+              <button class="btn ghost sm" id="btnEvReadAll">全部标为已读</button>
+            </div>
+            <table class="table">
+              <thead><tr><th>时间</th><th>类型</th><th>内容</th><th>发送结果</th><th></th></tr></thead>
+              <tbody id="evBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+    <!-- T14：数据统计。每个账号每天一行快照（作品同步 / 读资料时写），不额外打开浏览器 -->
+    <section class="module" id="mod-stats">
+      <div class="page">
+        <div class="card">
+          <div class="card-title">数据统计
+            <span class="spacer"></span>
+            <select id="dsAccount"></select>
+            <select id="dsDays"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option></select>
+            <a href="#" class="btn sm" data-go="works/list">去同步作品</a>
+          </div>
+          <div class="hint" id="dsHint">数字来自「作品同步」和扫码 / 保鲜时读到的资料，每个账号每天记一行（北京时间）。想看每天的变化，每天到「作品管理」同步一次。</div>
+          <div class="stat-grid ds" id="dsTiles"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">趋势
+            <span class="spacer"></span>
+            <span class="seg" id="dsMetric">
+              <button data-m="fans" class="on">粉丝</button><button data-m="views">播放</button><button data-m="likes">点赞</button>
+              <button data-m="comments">评论</button><button data-m="forwards">转发</button>
+            </span>
+          </div>
+          <div class="chart" id="dsChart"></div>
+          <div class="hint warn" id="dsChartNote"></div>
+          <details class="ds-table"><summary>按天看数字</summary><div id="dsDayTable"></div></details>
+        </div>
+        <div class="card">
+          <div class="card-title">账号数据 <span class="hint">括号里是和该账号上一次快照相比的变化</span></div>
+          <table class="table">
+            <thead><tr><th>账号</th><th>粉丝</th><th>作品（首页）</th><th>已同步作品</th><th>播放</th><th>点赞</th><th>评论</th><th>转发</th><th>平均播放</th><th>定时中</th><th>最近发表</th><th>数据日期</th></tr></thead>
+            <tbody id="dsAccBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 设置 ================= -->
+    <section class="module" id="mod-settings">
+      <aside class="subnav" data-mod="settings">
+        <button class="sub active" data-sub="run">⚙ 运行参数</button>
+        <button class="sub" data-sub="look">◐ 外观和关于</button>
+        <button class="sub" data-sub="proxy">⇄ 代理</button>
+        <button class="sub" data-sub="notify">🔔 通知</button>
+        <button class="sub" data-sub="bots">☏ 机器人</button>
+      </aside>
+      <div class="page">
+        <div class="subpage active" id="sub-settings-run">
+          <div class="card" id="dataCard">
+            <div class="card-title">数据和缓存放在哪</div>
+            <div class="datadir" id="envData">-</div>
+            <div class="hint">账号登录、素材记录、任务、截图和日志都在这个文件夹里，只存在这台电脑上，不上传到任何服务器。默认跟着软件放。</div>
+            <div class="hint warn" id="dataMove"></div>
+            <div class="row end"><button class="btn ghost" id="btnMoveCancel" hidden>不搬了</button>
+              <button class="btn ghost" id="btnOpenData">打开这个文件夹</button>
+              <button class="btn primary" id="btnMoveData">换个文件夹</button></div>
+          </div>
+          <div class="card">
+            <div class="card-title">换电脑</div>
+            <div class="hint">把账号名称、分组、素材记录、文案和发布记录存成一个文件，拿到另一台电脑导入。不带登录、机器人密钥、代理和视频文件：到了新电脑要重新扫码。</div>
+            <div class="hint">没发完的任务不会带过去排队，免得两台电脑发重。只能导进刚装好、还没用过的大o狗。</div>
+            <div class="row end"><button class="btn ghost" id="btnImport">导入搬家数据</button>
+              <button class="btn primary" id="btnExport">导出搬家数据</button></div>
+          </div>
+          <div class="card">
+            <div class="card-title">运行参数</div>
+            <div class="hint">改完点「保存」。账号间隔、登录时效下一条任务起生效；保鲜间隔要重启软件才生效。不填 = 保持原值。</div>
+            <table class="table">
+              <tr><td>账号间隔默认（秒）</td><td><input type="number" class="num" id="setMinGap" /> ~ <input type="number" class="num" id="setMaxGap" />
+                <span class="hint">随机，发布页可按批次改；最少 30 秒</span></td></tr>
+              <tr><td>保鲜间隔（小时）</td><td><input type="number" class="num" id="setKeepalive" step="0.5" /> <span class="hint">0 = 不保鲜</span></td></tr>
+              <tr><td>登录时效提醒（小时）</td><td><input type="number" class="num" id="setLoginTtl" /> <span class="hint">扫码后超过这么久标「快过期」</span></td></tr>
+              <tr><td></td><td><button class="btn primary sm" id="btnSaveRun">保存</button> <span class="hint" id="runHint"></span></td></tr>
+              <tr><td>同号间隔默认</td><td>10 分钟（发布页可按批次改，最少 5 分钟）</td></tr>
+              <tr><td>登录等待</td><td>240 秒（环境变量 SPH_LOGIN_WAIT）</td></tr>
+              <tr><td>浏览器</td><td id="envChrome">本机 Chrome（channel=chrome，持久化 profile）</td></tr>
+              <tr><td>定位配置</td><td id="envSelectors">-</td></tr>
+            </table>
+          </div>
+        </div>
+        <div class="subpage" id="sub-settings-look">
+          <div class="card">
+            <div class="card-title">外观</div>
+            <div class="seg" id="themeSegSettings">
+              <button data-theme-set="light">明亮</button><button data-theme-set="dark">暗黑</button><button data-theme-set="system">跟随系统</button>
+            </div>
+            <div class="hint" style="margin-top:8px">跟随系统：Windows 设置里切换深色 / 浅色时自动跟着变。</div>
+          </div>
+          <div class="card">
+            <div class="card-title">关于</div>
+            <div class="about">
+              <img class="about-icon" src="/static/dog.png" alt="" />
+              <div class="about-name">大o狗分发版</div>
+              <div class="hint">视频号、抖音、快手、小红书发布</div>
+              <div class="about-ver">版本：<b id="homeVersion">-</b></div>
+              <div class="hint" id="homeChrome"></div>
+              <div class="hint" id="homeBjNow"></div>
+            </div>
+          </div>
+        </div>
+        <div class="subpage" id="sub-settings-proxy">
+          <div class="card">
+            <div class="card-title">代理 <span class="hint">可选。让某个账号固定走另一条网络，大多数人不用填</span></div>
+            <table class="table">
+              <thead><tr><th>备注名</th><th>地址</th><th>账号密码</th><th>哪些账号在用</th><th>操作</th></tr></thead>
+              <tbody id="proxyTable"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-title">添加代理</div>
+            <div class="row">
+              <label class="field"><span>备注名 <i class="hint">自己认得就行</i></span><input id="pxLabel" maxlength="40" placeholder="如：抖音专用-上海" /></label>
+              <label class="field"><span>地址</span><input id="pxServer" placeholder="http://主机:端口 或 socks5://主机:端口" /></label>
+              <label class="field"><span>用户名 <i class="hint">服务商没给就空着</i></span><input id="pxUser" autocomplete="off" /></label>
+            </div>
+            <div class="row">
+              <label class="field"><span>密码 <i class="hint">服务商没给就空着</i></span><input id="pxPass" type="password" autocomplete="new-password" /></label>
+            </div>
+            <div class="row end"><span class="hint" id="pxHint"></span><button class="btn primary" id="btnAddProxy">添加</button></div>
+            <div class="hint">添加后还要到「账号管理」右键账号，点「账号资料」，在「代理」里选它，才会生效。</div>
+          </div>
+        </div>
+        <div class="subpage" id="sub-settings-notify">
+          <div class="card">
+            <div class="card-title">定时刷新作品数据</div>
+            <div class="hint">打开后，已登录的账号到点就在后台最小化打开视频号助手读一次作品列表（只读），播放流速和提醒规则靠它。队列发布时自动让路，同一时间只开一个浏览器。</div>
+            <table class="table">
+              <tr><td>定时刷新</td><td><label class="chk"><input type="checkbox" id="setMonitorOn" /> 开启</label></td></tr>
+              <tr><td>每个账号（分钟）</td><td><input type="number" class="num" id="setMonMin" /> ~ <input type="number" class="num" id="setMonMax" /> <span class="hint">最少 30 分钟</span></td></tr>
+              <tr><td>新作品</td><td>发表后 <input type="number" class="num" id="setFreshHours" /> 小时内，每 <input type="number" class="num" id="setFreshMin" /> ~ <input type="number" class="num" id="setFreshMax" /> 分钟
+                <span class="hint">最少 10 分钟；小时填 0 = 不加密</span></td></tr>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-title">提醒什么</div>
+            <table class="table">
+              <tr><td>等你处理</td><td><label class="chk"><input type="checkbox" id="setNotifyNeed" /> 提醒</label> <span class="hint">内容填好等你点发布、平台要求安全验证时</span></td></tr>
+              <tr><td>账号掉线</td><td><label class="chk"><input type="checkbox" id="setNotifyOffline" /> 提醒</label> <span class="hint">登录失效、需要重新扫码时</span></td></tr>
+              <tr><td>发布失败</td><td><label class="chk"><input type="checkbox" id="setNotifyFailed" /> 提醒</label> <span class="hint">任务进入「失败」时（演练不算）</span></td></tr>
+              <tr><td>数据规则</td><td><label class="chk"><input type="checkbox" id="setNotifyRules" /> 提醒</label></td></tr>
+              <tr><td>播放上涨</td><td>流速 ≥ <input type="number" class="num" id="setHotRate" /> 次 / 小时 <span class="hint">0 = 不提醒；同一作品一天最多一次</span></td></tr>
+              <tr><td>播放偏低</td><td>发表 <input type="number" class="num" id="setColdHours" /> 小时后播放 &lt; <input type="number" class="num" id="setColdViews" />
+                <span class="hint">0 = 不提醒；同一作品只提醒一次</span></td></tr>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-title">怎么提醒</div>
+            <table class="table">
+              <tr><td>Windows 通知</td><td><label class="chk"><input type="checkbox" id="setToast" /> 右下角弹通知</label></td></tr>
+              <tr><td>声音</td><td><label class="chk"><input type="checkbox" id="setSound" /> 软件开着时有新提醒响一声</label></td></tr>
+            </table>
+            <div class="hint">发到飞书、企业微信、QQ：<a href="#" data-go="settings/bots">去添加机器人</a></div>
+          </div>
+          <div class="row end"><span class="hint" id="notifyHint"></span>
+            <button class="btn ghost" id="btnNotifyTest">发一条测试</button>
+            <button class="btn primary" id="btnSaveNotify">保存</button></div>
+        </div>
+        <div class="subpage" id="sub-settings-bots">
+          <div class="card">
+            <div class="card-title">机器人 <span class="hint" id="botCount"></span><span class="spacer"></span>
+              <button class="btn primary sm" id="btnBotAdd">＋ 新增机器人</button></div>
+            <div class="hint">「通知」里勾选的提醒会发给这里每个打开的机器人。密钥加密后存在这台电脑上，保存后不再显示。</div>
+            <div id="botList"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- 添加账号弹窗 -->
+<div class="modal" id="modalAccount">
+  <div class="modal-box">
+    <div class="modal-head">添加媒体账号 <button class="x" id="closeModal">×</button></div>
+    <div class="modal-body">
+      <div class="sec-title">选择媒体平台</div>
+      <div class="platform-grid">
+        <div class="platform on" data-platform="sph"><img class="pi" src="/static/platforms/sph.svg" alt="" />视频号</div>
+        <div class="platform" data-platform="douyin"><img class="pi" src="/static/platforms/douyin.png" alt="" />抖音</div>
+        <div class="platform" data-platform="kuaishou"><img class="pi" src="/static/platforms/kuaishou.png" alt="" />快手</div>
+        <div class="platform" data-platform="xiaohongshu"><img class="pi" src="/static/platforms/xiaohongshu.png" alt="" />小红书</div>
+        <div class="platform dis">哔哩哔哩</div>
+        <div class="platform dis">公众号</div>
+      </div>
+      <div class="sec-title">名称和分组</div>
+      <input id="accName" maxlength="40" placeholder="账号名称，如：A号；以后可以右键改" />
+      <select id="accGroup"></select>
+      <div class="hint" id="accHint">创建后自动打开登录窗口，用手机扫码登录，登录状态只存在这台电脑上。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" id="cancelAccount">取消</button>
+      <button class="btn primary" id="okAccount">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 机器人弹窗 -->
+<div class="modal" id="modalBot">
+  <div class="modal-box">
+    <div class="modal-head"><span id="botTitle">新增机器人</span><button class="x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="platform-grid" id="botKinds"></div>
+      <label class="field"><span>名称（可空）</span><input id="botName" maxlength="20" placeholder="如：运营群" /></label>
+      <label class="field" data-for="url"><span id="botUrlLabel">机器人地址</span><input id="botUrl" autocomplete="off" /></label>
+      <label class="field" data-for="appid"><span id="botAppIdLabel">AppID</span><input id="botAppId" autocomplete="off" placeholder="一串数字" /></label>
+      <label class="field" data-for="secret"><span id="botSecretLabel">密钥</span><input id="botSecret" type="password" autocomplete="new-password" /></label>
+      <label class="check" id="botClearRow"><input type="checkbox" id="botClear" /> 去掉已保存的加签密钥</label>
+      <label class="field" data-for="target"><span>发到</span><select id="botTarget"><option value="group">QQ 群</option><option value="user">我的 QQ（私聊）</option></select></label>
+      <div class="hint" id="botHelp"></div>
+      <div class="err" id="botErr"></div>
+    </div>
+    <div class="modal-foot"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="botSave">保存</button></div>
+  </div>
+</div>
+<!-- 通用输入 / 确认弹窗 -->
+<div class="modal" id="modalAsk">
+  <div class="modal-box small">
+    <div class="modal-head"><span id="askTitle"></span><button class="x" data-ask="0">×</button></div>
+    <div class="modal-body"><div id="askText"></div><input id="askInput" maxlength="40" /><select id="askSelect"></select><div class="err" id="askErr"></div></div>
+    <div class="modal-foot"><button class="btn ghost" data-ask="0" id="askNo">取消</button><button class="btn primary" id="askOk">确定</button></div>
+  </div>
+</div>
+<!-- 使用说明 -->
+<div class="modal" id="modalHelp">
+  <div class="modal-box">
+    <div class="modal-head"><span id="helpTitle"></span><button class="x" data-help-close>×</button></div>
+    <div class="modal-body help-body" id="helpBody"></div>
+    <div class="modal-foot"><button class="btn ghost" data-help-close>关闭</button><span id="helpFoot"></span></div>
+  </div>
+</div>
+<div class="menu" id="ctxMenu" hidden></div>
+
+<script src="/static/help.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

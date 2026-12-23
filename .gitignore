@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+runtime/
+dist/
+# 账号登录、数据库、日志、截图、机器人密钥都在这里，绝不能上传
+大o狗数据/
+数据位置.json
+*.dagou
+*.db
+*.db-*
+*.log
+.env
