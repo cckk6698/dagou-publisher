@@ -996,11 +996,12 @@ function paintQueue() {
 }
 setInterval(paintQueue, 1000);
 setInterval(() => { if (runningTask()) load(true); }, 1500);   // 正在发的时候看得勤一点，百分比才跟得上
+const upInfo = (p) => p.speed == null ? "" : p.speed < 1024 ? "，这会儿没有在传" : `，${p.speed >= 1048576 ? (p.speed / 1048576).toFixed(1) + " MB" : Math.round(p.speed / 1024) + " KB"}/秒${p.left ? `，大约还要 ${p.left >= 60 ? Math.ceil(p.left / 60) + " 分钟" : p.left + " 秒"}` : ""}`;
 const progBar = (t) => {
   const p = t.progress;
   if (!p) return "";
   const c = t.state === "done" ? "done" : t.state === "failed" ? "bad" : "";
-  const txt = c === "done" ? "全部做完" : c === "bad" ? `停在第 ${p.step}/${p.total} 步：${p.name}` : `第 ${p.step}/${p.total} 步：${p.name}${p.up === null ? "" : `，平台显示已传 ${p.up}%`}`;
+  const txt = c === "done" ? "全部做完" : c === "bad" ? `停在第 ${p.step}/${p.total} 步：${p.name}` : `第 ${p.step}/${p.total} 步：${p.name}${p.up === null ? "" : `，已传 ${p.up}%`}${upInfo(p)}`;
   return `<div class="prog ${c}"><b>${p.pct}%</b><span class="bar"><i style="width:${p.pct}%"></i></span><span>${esc(txt)}</span></div>`;
 };
 const failBox = (t) => t.fail ? `<div class="failbox"><p><span class="k">原因</span>${esc(t.fail.why)}</p><p><span class="k">发出去没有</span><b>${esc(t.fail.sent)}</b></p>${t.fail.todo ? `<p><span class="k">怎么办</span>${esc(t.fail.todo)}</p>` : ""}</div>` : esc(t.error || "");
@@ -1277,7 +1278,7 @@ function renderWorksHint() {
       parts.map((a) => `<span class="warn">${esc(a.nickname)} 只同步到一部分：${esc(a.sync_partial)}</span>`).join("<br>"),
       list.length && !ready.length ? "这些账号还没登录，先去账号管理扫码再同步" : "",
       no.length ? `${no.join("、")}的作品到「账号管理」点账号，在它的后台里看。下面只有${list.length ? "其他账号的" : "空列表"}` : "",
-      ready.length ? "同步会在后台最小化打开视频号助手读作品列表，只读，不改平台上的东西" : ""].filter(Boolean).join("<br>");
+      ready.length ? "同步会在后台最小化打开平台自己的作品管理页读列表，只读，不改平台上的东西" : ""].filter(Boolean).join("<br>");
   if ($("#wkSyncHint").dataset.h !== h) { $("#wkSyncHint").innerHTML = h; $("#wkSyncHint").dataset.h = h; }
 }
 let wkSeq = 0; // 连着点时只认最后一次的结果，免得慢的那次把新的盖掉
@@ -1294,14 +1295,15 @@ async function loadWorks() {
   $("#wkBody").innerHTML = r.works.map((w) => {
     const st = w.gone ? `<span class="state cancelled">平台上已没有</span>`
       : `<span class="state ${w.state === "scheduled" ? "queued" : w.state === "disabled" ? "failed" : "done"}">${WORK_STATE[w.state] || esc(w.state)}</span>`;
-    const vis = w.visible_type != null && w.visible_type !== 1 ? `<div class="hint">可见范围代码 ${esc(w.visible_type)}（可能不是公开）</div>` : "";
+    const vis = w.visible_type != null && w.visible_type !== 1 ? `<div class="hint">可能不是公开的</div>` : "";
+    const no = platOf(STATE.accounts.find((a) => a.id === w.account_id) || {}).no_counts || [], num = (k) => (no.includes(k) ? "—" : fmtNum(w[k]));
     return `<tr${w.gone ? ' class="dup"' : ""}>
       <td>${w.cover_url ? `<img class="wk-cover" src="${esc(w.cover_url)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="this.remove()" />` : ""}</td>
       <td>${esc(w.nickname)}</td>
       <td class="wk-desc">${w.short_title ? `<b>${esc(w.short_title)}</b>` : ""}<div class="clamp">${esc(w.descr) || '<span class="hint">（无描述）</span>'}</div>
         <div class="hint">${w.duration ? w.duration + " 秒 · " : ""}首次同步 ${esc(w.first_seen)}</div></td>
       <td>${st}${vis}</td><td>${esc(w.publish_at || "-")}</td>
-      <td>${fmtNum(w.views)}</td><td>${fmtNum(w.likes)}</td><td>${fmtNum(w.comments)}</td><td>${fmtNum(w.forwards)}</td><td>${fmtNum(w.favs)}</td><td>${fmtNum(w.follows)}</td></tr>`;
+      <td>${fmtNum(w.views)}</td><td>${fmtNum(w.likes)}</td><td>${fmtNum(w.comments)}</td><td>${num("forwards")}</td><td>${num("favs")}</td><td>${num("follows")}</td></tr>`;
   }).join("") || `<tr><td colspan="11" class="hint">${!can.length ? "这里的账号所在平台暂不支持读取作品" : got ? (filtered ? "没有符合条件的作品" : "平台上没有作品") : "还没同步过，点上面的「同步作品」"}</td></tr>`;
 }
 $("#wkState").onchange = () => loadWorks();
@@ -1311,7 +1313,7 @@ $("#wkSearch").oninput = () => { clearTimeout(wkSearchTimer); wkSearchTimer = se
 once("#btnWorksSync", async () => {
   const list = syncable().filter((a) => a.login_state === "ok");
   if (!list.length) return;
-  if (list.length > 1 && !(await askYes("同步作品", `逐个读取 ${list.length} 个账号的作品，账号之间间隔 20~60 秒，期间不要扫码或发布。`, "开始"))) return;
+  if (list.length > 1 && !(await askYes("同步作品", `逐个读取 ${list.length} 个账号的作品，同一个平台的账号之间隔 20~60 秒，换平台隔 5~15 秒，期间不要扫码或发布。`, "开始"))) return;
   if (list.length === 1) await apiTry(`/api/accounts/${list[0].id}/works/sync`, { method: "POST" });
   else await apiTry("/api/works/sync-all", { method: "POST", body: JSON.stringify({ ids: list.map((a) => a.id) }) });
   await load();
@@ -1355,7 +1357,7 @@ async function loadDs() {
   const accOf = (a) => STATE.accounts.find((x) => x.id === a.id) || {};
   $("#dsAccBody").innerHTML = r.accounts.map((a) => `<tr><td>${esc(a.nickname)}<div class="hint">${platTag(accOf(a))}</div></td><td>${cell(a, "fans")}</td><td>${cell(a, "works")}</td>
       <td>${!hasWorks(accOf(a)) ? '<span class="hint">暂不支持</span>' : a.synced == null ? '<span class="hint">没同步过</span>' : a.synced}</td><td>${cell(a, "views")}</td><td>${cell(a, "likes")}</td>
-      <td>${cell(a, "comments")}</td><td>${cell(a, "forwards")}</td>
+      <td>${cell(a, "comments")}</td><td>${(platOf(accOf(a)).no_counts || []).includes("forwards") ? "—" : cell(a, "forwards")}</td>
       <td>${more[a.id]?.n ? fmtNum(Math.round(more[a.id].views / more[a.id].n)) : "—"}</td><td>${more[a.id]?.synced_at ? more[a.id].scheduled || 0 : "—"}</td><td>${esc(more[a.id]?.latest || "—")}</td>
       <td>${a.day ? esc(a.day) + (a.prev_day ? `<div class="hint">较 ${esc(a.prev_day.slice(5))}</div>` : "") : '<span class="hint">还没有快照</span>'}</td></tr>`).join("")
     || `<tr><td colspan="12" class="hint">还没有账号</td></tr>`;
@@ -1479,7 +1481,7 @@ async function loadAccMon() {
     const head = `<tr data-ctx-acc="${a.id}"><td>${platTag(acc)}</td><td>${esc(a.nickname)}</td><td>${st}</td><td>${esc(a.last_check_at || "—")}</td>`;
     if (!a.supported) return head + `<td>—</td><td>—</td><td class="hint">暂不支持读取作品数据</td></tr>`;
     const nxt = a.login_state !== "ok" ? '<span class="hint">不刷新</span>' : !r.on ? '<span class="hint">定时刷新没开</span>'
-      : r.current === a.nickname ? "正在同步…" : a.occupied ? "窗口开着，跳过" : a.next_in_min ? `约 ${a.next_in_min} 分钟后` : (r.skip ? `等待（${esc(r.skip)}）` : "马上");
+      : r.current === a.nickname ? "正在同步…" : a.occupied ? "窗口开着，跳过" : !a.timed ? '<span class="hint">不定时读，点「同步作品」时才读</span>' : a.next_in_min ? `约 ${a.next_in_min} 分钟后` : (r.skip ? `等待（${esc(r.skip)}）` : "马上");
     const res = a.last_result || "";
     return head + `<td>${esc(a.last_sync || "没同步过")}</td>
       <td>${nxt}${a.fresh && a.login_state === "ok" ? '<div class="hint">有新作品，按新作品频率</div>' : ""}</td>
@@ -1510,7 +1512,7 @@ const SET_NUM = { setMinGap: "min_gap", setMaxGap: "max_gap", setKeepalive: "kee
   setMonMin: "monitor_min", setMonMax: "monitor_max", setFreshHours: "fresh_hours", setFreshMin: "fresh_min", setFreshMax: "fresh_max",
   setHotRate: "hot_rate", setColdHours: "cold_hours", setColdViews: "cold_views" };
 const SET_BOOL = { setNotifyNeed: "notify_need_you", setMonitorOn: "monitor_on", setNotifyOffline: "notify_offline", setNotifyFailed: "notify_task_failed",
-  setNotifyRules: "notify_rules", setToast: "toast_on", setSound: "sound_on" };
+  setNotifyRules: "notify_rules", setToast: "toast_on", setSound: "sound_on", setDirect: "direct_net" };
 const RUN_KEYS = ["min_gap", "max_gap", "keepalive_hours", "login_ttl_hours"];
 let WH_KINDS = {};
 async function loadSettings() {
@@ -1635,7 +1637,10 @@ async function saveSettings(keys, hintSel) {
   return r;
 }
 once("#btnSaveRun", () => saveSettings(RUN_KEYS, "#runHint"));
-const NOTIFY_KEYS = Object.values(SET_NUM).filter((k) => !RUN_KEYS.includes(k)).concat(Object.values(SET_BOOL));
+const NOTIFY_KEYS = Object.values(SET_NUM).filter((k) => !RUN_KEYS.includes(k)).concat(Object.values(SET_BOOL)).filter((k) => k !== "direct_net");
+$("#setDirect").onchange = async (e) => { // 这一项改了就存，不用点保存
+  if (!(await apiTry("/api/settings", { method: "PUT", body: JSON.stringify({ direct_net: e.target.checked }) }))) e.target.checked = !e.target.checked;
+};
 once("#btnSaveNotify", () => saveSettings(NOTIFY_KEYS, "#notifyHint"));
 once("#btnNotifyTest", async () => {
   if (!(await saveSettings(NOTIFY_KEYS, "#notifyHint"))) return; // 先存，测试的就是界面上看到的设置
@@ -1670,7 +1675,7 @@ function go(mod, sub) {
   if (mod === "stats") loadDs();
   // T15
   if (mod === "monitor") { ({ flow: loadFlows, accmon: loadAccMon, events: loadEvents })[sub]?.(); }
-  if (mod === "settings" && (sub === "run" || sub === "notify" || sub === "bots")) loadSettings();
+  if (mod === "settings" && (sub === "run" || sub === "notify" || sub === "bots" || sub === "proxy")) loadSettings();
 }
 $$(".nav-item").forEach((n) => (n.onclick = () => go(n.dataset.mod)));
 $$("aside.subnav .sub[data-sub]").forEach((s) => (s.onclick = () => go(s.closest("aside").dataset.mod, s.dataset.sub)));

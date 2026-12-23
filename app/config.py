@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-VERSION = "0.21.1"
+VERSION = "0.21.2"
 APP_NAME = "sph-publisher"   # 数据目录名，也用来认「已经开着的那个」，改名不动它
 APP_TITLE = "大o狗分发版"    # 界面上显示的名字
 

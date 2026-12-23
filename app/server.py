@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import (assetmeta, comment, config, copytext, creator, db, dispatch, dock, media, monitor, notify, platforms, postfields, progress,
+from . import (assetmeta, comment, config, copytext, creator, db, direct, dispatch, dock, media, monitor, notify, platforms, postfields, progress,
                publisher, qqbot, relocate, schedule, session, settings, transfer, wecombot, works)
 
 DESCR_MAX = 1000  # T3 实测：描述超过 1000 字页面报错、发表按钮置灰
@@ -102,6 +102,7 @@ async def lifespan(_app: FastAPI):
     if n:
         logging.getLogger("sph.server").warning("复位了 %s 条上次中断的任务", n)
     db.backfill_snapshots()  # T14：老数据补一行当天快照
+    _spawn(direct.nic())   # 先查好真实网卡，第一次开平台页面就不用等
     _keepalive = asyncio.create_task(session.keepalive_loop(skip=_account_occupied))
     _monitor = asyncio.create_task(_monitor_loop())
     _notifier = asyncio.create_task(notify.notify_loop())
@@ -538,7 +539,7 @@ async def sync_works(aid: int) -> dict:
         raise HTTPException(400 if reason.startswith("未登录") else 409, reason)
     _works_jobs[aid] = "opening"
     _spawn(_run_sync(acc))
-    return {"state": "opening", "hint": "正在后台打开视频号助手读作品列表（窗口最小化），约半分钟"}
+    return {"state": "opening", "hint": "正在后台打开作品管理页读列表（窗口最小化），约半分钟"}
 
 
 def _sync_block_reason(acc: dict) -> str:
@@ -592,8 +593,11 @@ async def _sync_all_loop(ids: list[int]) -> None:
         name = acc["nickname"] if acc else f"#{aid}"
         st.update(done=n, current=name)
         if n and any(r["ok"] for r in st["results"]):  # 账号之间随机间隔（上一个真的开过浏览器才等）
-            st["current"] = f"{name}（等待 {SYNC_ALL_GAP[0]}~{SYNC_ALL_GAP[1]} 秒）"
-            await asyncio.sleep(random.randint(*SYNC_ALL_GAP))
+            before = [db.get_account(i) for i in ids[:n]]     # 前面开过同一个平台的才隔久一点
+            same = acc and any(b and platforms.of(b).code == platforms.of(acc).code for b in before)
+            gap = random.randint(*(SYNC_ALL_GAP if same else publisher.OTHER_GAP))
+            st["current"] = f"{name}（{gap} 秒后开始）"
+            await asyncio.sleep(gap)
             st["current"] = name
             acc = db.get_account(aid)  # 等待期间可能被删 / 掉线
         reason = "账号已删除" if not acc else _sync_block_reason(acc)
@@ -625,7 +629,7 @@ async def sync_all(only: SyncAllIn | None = None) -> dict:
     _sync_all_state.clear()
     _sync_all_state.update(done=0, total=len(ids), current="", results=[], finished_at="")
     _sync_all = asyncio.create_task(_sync_all_loop(ids))
-    return {"state": _sync_all_state, "hint": f"开始逐个同步 {len(ids)} 个账号，账号之间间隔 {SYNC_ALL_GAP[0]}~{SYNC_ALL_GAP[1]} 秒"}
+    return {"state": _sync_all_state, "hint": f"开始逐个同步 {len(ids)} 个账号，中间会随机隔一会"}
 
 
 @app.post("/api/works/sync-all/stop")
@@ -654,7 +658,8 @@ async def _monitor_tick(s: dict, sleep=asyncio.sleep) -> int | None:
     掉登录由 works.sync_account 置 expired → 触发「账号掉线」提醒。"""
     if _monitor_skip_reason():
         return None
-    ids = [a["id"] for a in db.list_accounts() if a["login_state"] == "ok" and "works" in platforms.of(a).supports
+    # 只定时读视频号；另外三家对频繁打开更敏感，用户点「同步作品」才读
+    ids = [a["id"] for a in db.list_accounts() if a["login_state"] == "ok" and platforms.of(a).code == platforms.SPH
            and not _account_occupied(a["id"])]
     aid = monitor.pick_due(ids, s)
     if aid is None:
@@ -696,6 +701,7 @@ async def monitor_status() -> dict:
     rows = monitor.account_rows(s)
     for r in rows:
         r["supported"] = can.get(r["id"], False)
+        r["timed"] = platforms.of(db.get_account(r["id"]) or {}).code == platforms.SPH
         last = _monitor_state["results"].get(r["id"])
         r["last_result"] = last["result"] if last else _works_jobs.get(r["id"], "")
         r["occupied"] = _account_occupied(r["id"])

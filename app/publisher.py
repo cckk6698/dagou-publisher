@@ -245,6 +245,7 @@ _JOBS: dict[int, asyncio.Future] = {}
 SPH_STEPS = ["打开平台页面", "上传视频", "放封面、填描述和话题", "设置选项", "检查"]
 UP_WORDS = "上传|传输|已传"            # 页面上哪种百分比才算上传进度
 RUNNING: set[int] = set()          # T9：正在执行的任务 id（server 批量操作据此拒绝）
+OTHER_GAP = (5, 15)               # 下一条是别的平台时，中间随机隔这么久（秒）
 MANUAL_OPEN: set[int] = set()      # T11：手动打开了后台窗口的账号 id（队列跳过这些账号的任务）
 RUNNABLE_STATES = {"queued", "ready"}
 NEXT_AT = 0.0                      # 队列在等账号间隔时，下一条最早几点开始（time.time()）
@@ -379,6 +380,7 @@ async def _run_task(task: dict, dry_run: bool) -> dict:
             if file_loc is None:
                 raise StepError("找不到上传控件（页面可能改版，需重新校准 selectors.json 的 file_input）")
             size_mb = Path(asset_path).stat().st_size / 1048576
+            progress.uploading(tid, account["id"], asset_path)
             await file_loc.set_input_files(asset_path)
             db.log(tid, f"已选择文件 {os.path.basename(asset_path)}（{size_mb:.1f} MB）")
 
@@ -1197,8 +1199,11 @@ async def worker_loop(poll_sec: int = 5, max_idle_wait: int = 30) -> None:
             gmin = task.get("gap_min") or config.MIN_GAP_SEC
             gmax = task.get("gap_max") or config.MAX_GAP_SEC
             gap = random.randint(gmin, max(gmin, gmax))
-            db.log(task["id"], f"队列：下一条任务前随机等待 {gap} 秒（账号间隔 {gmin}~{gmax} 秒）")
+            if (nxt := db.pending_tasks()) and all(t["account_id"] != task["account_id"] and platforms.of(db.get_account(t["account_id"]) or {}).code
+                                                   != platforms.of(db.get_account(task["account_id"]) or {}).code for t in nxt):
+                gap = min(gap, random.randint(*OTHER_GAP))   # 剩下的都是别的平台：不用等满，还是随机隔一会
             NEXT_AT = time.time() + gap
+            db.log(task["id"], f"队列：下一条任务前随机等待 {gap} 秒")
             await asyncio.sleep(gap)
         except asyncio.CancelledError:
             raise

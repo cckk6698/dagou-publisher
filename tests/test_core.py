@@ -413,7 +413,7 @@ def test_worker_loop_respects_gaps(tmpdb, monkeypatch):
     assert all(b[2] - a[2] >= 60 + 30 for a, b in zip(ran, ran[1:]))
     assert 30 in sleeps and max(sleeps) <= 30  # 账号间隔 30 秒；空等每次最多 30 秒再看一眼
     logs = " ".join(m["message"] for tid in r["created"] for m in db.list_logs(tid))
-    assert "同号间隔未到" in logs and "账号间隔 30~30 秒" in logs
+    assert "同号间隔未到" in logs and "随机等待 30 秒" in logs
 
 
 # ---------- T8 草稿 / 短标题 / 活动 ----------

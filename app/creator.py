@@ -141,6 +141,7 @@ async def renew_qr(page: Page, code: str) -> None:
 
 # ---------------- 正在跑的任务：界面看进度、用户点按钮 ----------------
 LIVE: dict[int, "Assist"] = {}
+RETRY_UPLOAD_SEC = 10
 UP_WORDS = "上传|传输|已传"   # 页面上哪种百分比才算上传进度
 STOPPED: set[int] = set()    # 用户点了「停下」的任务，见 publisher.stop_task
 ACTIONS = {"publish", "sent", "not_sent"}
@@ -165,6 +166,19 @@ def act(tid: int, action: str) -> str:
 def zh(name: str) -> re.Pattern:
     """按钮文字。有的平台会在两个字中间自动加空格（「确 认」），看起来一样，按原样找却找不到。"""
     return re.compile(r"^\s*" + r"\s*".join(map(re.escape, name)) + r"\s*$")
+
+
+def plain(e: Exception) -> str:
+    """失败原因给用户看：程序自己写的中文原样，英文报错换成人话（原文记在 app.log）。"""
+    s = str(e).splitlines()[0][:120] if str(e) else ""
+    if isinstance(e, CreatorError) and s:
+        return s
+    log.warning("页面操作失败：%s", str(e)[:600])
+    return "页面反应太慢，或被别的窗口挡住了，没点到" if re.search("Timeout|intercept", s) else "页面当时不听使唤"
+
+
+class UploadFailed(CreatorError):
+    """视频没传上去。后面的步骤都没有意义，不再往下填。"""
 
 
 class Assist:
@@ -247,12 +261,12 @@ class Assist:
         self.tell("filling", f"正在{name}")
         try:
             await func()
-        except WindowClosed:
+        except (WindowClosed, UploadFailed):
             raise
         except (Error, CreatorError) as e:
             if self.page.is_closed():
                 raise WindowClosed("平台窗口被关掉了") from e
-            why = str(e).splitlines()[0][:120]
+            why = plain(e)
             self.whys[name] = why
             db.log(self.tid, f"{name}没成功：{why}", "warn")
             self.missed.append(name)
@@ -282,7 +296,12 @@ class Assist:
         try:
             await self.page.goto(self.p.post_url, wait_until="domcontentloaded")
         except Error as e:
-            raise CreatorError(f"打不开{self.p.name}发布页（断网或平台异常）") from e
+            log.warning("第一次没打开%s发布页：%s", self.p.name, str(e)[:200])   # 网络偶尔断一下，再开一次
+            await self.pause(3)
+            try:
+                await self.page.goto(self.p.post_url, wait_until="domcontentloaded")
+            except Error as e2:
+                raise CreatorError(f"打不开{self.p.name}发布页（断网或平台异常）") from e2
         scans, start = 0, time.monotonic()
         while time.monotonic() - start < ENTRY_SEC:
             # 先看登录再看验证：登录框里本来就有「获取验证码」，不能当成安全验证去等
@@ -357,15 +376,18 @@ class Assist:
         while time.monotonic() < end:
             await self.guard()
             if await shown(self.page, fail):
-                raise CreatorError("平台提示上传失败")
+                raise UploadFailed(f"{self.p.name}页面提示上传失败")
             await progress.read_upload(self.page, self.tid, UP_WORDS)
             if "uploading_re" in self.own:
                 if not await shown(self.page, re.compile(self.own["uploading_re"])):
+                    await self.pause(1)   # 「上传中」没了也可能是失败了，再看一眼
+                    if await shown(self.page, fail):
+                        continue
                     return
             elif await shown(self.page, re.compile(self.own["uploaded_re"])):
                 return
             await self.pause(2)
-        raise CreatorError("等视频传完超时")
+        raise UploadFailed("等视频传完超时")
 
     async def declare_ai(self) -> None:
         entry = None
@@ -429,14 +451,19 @@ class Assist:
             if await tab.count() and await tab.is_visible():   # 小红书新版没有这个标签，直接就能放
                 await self.click(tab)
                 await self.pause(1)
-        for i, s in enumerate(own["cover_file"]):
-            inputs = dialog.locator(s)
-            if await inputs.count():
-                last = own.get("cover_file_last") or i > 0
-                await (inputs.last if last else inputs.first).set_input_files(self.job["cover"], timeout=10000)
-                break
-        else:
-            raise CreatorError("封面窗口里没找到上传位置")
+        placed, end = False, time.monotonic() + 12
+        while not placed:      # 窗口先出来，里面的上传位置要过一会才有（2026-12-23 小红书真实遇到）
+            for i, s in enumerate(own["cover_file"]):
+                inputs = dialog.locator(s)
+                if await inputs.count():
+                    last = own.get("cover_file_last") or i > 0
+                    await (inputs.last if last else inputs.first).set_input_files(self.job["cover"], timeout=10000)
+                    placed = True
+                    break
+            else:
+                if time.monotonic() > end:
+                    raise CreatorError("封面窗口里没找到上传位置")
+                await self.pause(0.5)
         await self.pause(3)
         end = time.monotonic() + 60
         while time.monotonic() < end:
@@ -458,6 +485,17 @@ class Assist:
                             break
             await self.pause(0.5)
         raise CreatorError("封面窗口没有关上")
+
+    async def close_cover(self) -> None:
+        """封面没放成时把那个窗口关掉，别挡着后面的步骤。只点「取消」。"""
+        try:
+            d = self.page.locator(self.own["cover_dialog"]).first
+            b = d.get_by_role(BUTTON, name=zh("取消")).first
+            if await d.is_visible() and await b.count():
+                await self.click(b)
+                await self.pause(1)
+        except (Error, CreatorError):
+            pass
 
     async def _cover_asks(self) -> Locator | None:
         """抖音点「完成」后会再问要不要设横封面（2026-12-23 真实遇到）。选不设，平台自己按竖封面生成。"""
@@ -481,11 +519,32 @@ class Assist:
         return await b.is_enabled() and self.common["disabled_class"] not in (await b.get_attribute("class") or "")
 
     async def fill(self) -> None:
+        """填写整页。视频没传上去就停在那一步，还没点发布，所以重新打开页面从头传一次，再不行就算失败。"""
+        try:
+            return await self._fill()
+        except UploadFailed as e:
+            db.log(self.tid, f"上传没成功：{e}。截图：{await self.snap(self.page, self.tid, 'upload_failed')}", "warn")
+            if "超时" in str(e):   # 已经等了很久，不再从头等一遍
+                raise
+        self.missed.clear()
+        self.whys.clear()
+        self.tell("filling", "上传失败了，10 秒后自动重新传一次")
+        await self.pause(RETRY_UPLOAD_SEC)
+        progress.again(self.tid)
+        try:
+            await self._fill()
+        except UploadFailed as e:
+            raise UploadFailed(f"{e}，自动重传了一次还是不行") from e
+
+    async def _fill(self) -> None:
         target = await self.entry()
         db.log(self.tid, f"已打开{self.p.name}发布页，登录正常")
         db.set_task_state(self.tid, "uploading")
         progress.at(self.tid, "上传视频")
         self.tell("filling", "正在上传视频")
+        if ready := self.job.get("ready"):   # 开窗口的同时在检查视频，多半已经好了
+            self.job.update(await ready)
+        progress.uploading(self.tid, self.job["account_id"], self.job["video"])
         if await target.evaluate("e => e.tagName") == "INPUT":
             await put_file(self.page, target, self.job["video"])
         else:
@@ -508,6 +567,8 @@ class Assist:
         await self.tidy()
         if self.job["cover"]:
             await self.step("放封面", self.set_cover)
+            if "放封面" in self.missed:
+                await self.close_cover()
         if self.job["ai"]:
             await self.step("勾选 AI 声明", self.declare_ai)
         if self.job["cover"] and "放封面" not in self.missed and "cover_empty_text" in self.own:
@@ -617,7 +678,7 @@ class Assist:
                 raise WindowClosed("平台窗口被关掉了") from e
             if self.sent:
                 return None
-            self.tell("ready", f"没有点发布：{str(e).splitlines()[0][:80]}。可以在平台页面里处理好再点，或自己发")
+            self.tell("ready", f"没有点发布：{plain(e)}。可以在平台页面里处理好再点，或自己发")
             return None
         self.clicked = True
         self._posting()
@@ -724,13 +785,17 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
     db.log(tid, f"开始执行，{p.name}账号={account['nickname']}{'（演练，不发布）' if dry_run else ''}")
     try:
         sha = (db.q1("SELECT sha256 FROM assets WHERE id=?", (task["asset_id"],)) or {}).get("sha256") or ""
-        video, cover, notes = await asyncio.to_thread(
-            prepare, p, asset_path, sha, (task.get("cover") or "").strip(), bool(task.get("fit")))
-        for n in notes:
-            db.log(tid, f"素材：{n}")
+        async def material() -> dict:
+            v, c, notes = await asyncio.to_thread(prepare, p, asset_path, sha, (task.get("cover") or "").strip(), bool(task.get("fit")))
+            for n in notes:
+                db.log(tid, f"素材：{n}")
+            return {"video": v, "cover": c, "ready": None}
+
+        ready = asyncio.create_task(material())   # 和开窗口同时做，省几秒
+        ready.add_done_callback(lambda t: t.cancelled() or t.exception())
         async with session.task_window(account) as ctx:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            job = {"platform": p, "account_id": account["id"], "nickname": account["nickname"], "video": video, "cover": cover,
+            job = {"platform": p, "account_id": account["id"], "nickname": account["nickname"], "video": asset_path, "cover": (task.get("cover") or "").strip(), "ready": ready,
                    "title": task.get("post_title") or "", "descr": task.get("descr") or "",
                    "tags": split_tags(task.get("topics") or ""), "ai": bool(task.get("ai")), "auto": bool(task.get("auto"))}
             a = LIVE[tid] = Assist(tid, page, job, snapshot)

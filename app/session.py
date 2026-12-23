@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 from playwright.async_api import BrowserContext, Page, async_playwright
 
-from . import config, creator, db, dock, platforms, secretbox, shellwin
+from . import config, creator, db, direct, dock, platforms, secretbox, shellwin
 from .textutil import has_any_css, has_any_text
 
 log =logging.getLogger("sph.session")
@@ -89,13 +89,13 @@ async def account_context(
     profile 被外部进程占用时抛 ProfileBusyError（而不是 Playwright 的原始报错）。
     docked=True：窗口先开在屏幕外，由 open_backend 放进主窗口（dock.py）。
     """
-    plat = platforms.of(account)
-    async with _lock_for(account["profile_dir"]):
+    plat, own = platforms.of(account), _proxy_args(account)
+    async with _lock_for(account["profile_dir"]), direct.relay(account, own is None) as wire:
         if plat.shell:  # 抖音：软件自带的窗口
             hide = config.HEADLESS if headless is None else headless
             try:
                 async with shellwin.open_window(account["profile_dir"], f"{plat.name} · {account['nickname']} · {config.APP_TITLE}",
-                                                _proxy_args(account), "hidden" if hide else "dock" if docked else "min" if minimized else "") as ctx:
+                                                own or wire, "hidden" if hide else "dock" if docked else "min" if minimized else "") as ctx:
                     ctx.set_default_timeout(20_000)
                     ctx.set_default_navigation_timeout(60_000)
                     yield ctx
@@ -120,9 +120,8 @@ async def account_context(
                 locale="zh-CN",
                 timezone_id="Asia/Shanghai",
             )
-            proxy = _proxy_args(account)
-            if proxy:
-                kwargs["proxy"] = proxy
+            if own or wire:
+                kwargs["proxy"] = own or {**wire, "bypass": "localhost,127.0.0.1,[::1]"}
             try:
                 ctx = await p.chromium.launch_persistent_context(**kwargs)
             except Exception as e:  # noqa: BLE001

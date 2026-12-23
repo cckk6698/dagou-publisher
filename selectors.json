@@ -172,6 +172,7 @@
   "disabled_class": "disabled"
   },
   "douyin": {
+    "works": {"list_url": "https://creator.douyin.com/creator-micro/content/manage", "api_path": "/creator/pc/work_list", "api_query": "creator_pc_work_manage_version"},
     "login_refresh": "#douyin_login_comp_scan_code_qrcode_expired p:has-text(\"点击刷新\")",
     "login_qr": "#douyin_login_comp_scan_code_qrcode img[aria-label=\"二维码\"]",
     "title": "input[placeholder*=\"填写作品标题\"]",
@@ -200,6 +201,7 @@
     ]
   },
   "kuaishou": {
+    "works": {"list_url": "https://cp.kuaishou.com/article/manage/video", "api_path": "/works/v2/video/pc/photo/list"},
     "login_refresh": ".qrcode-status-timeout p.qrcode-refresh",
     "login_qr": ".qr-login .qrcode img[alt=\"qrcode\"]",
     "editor": "xpath=//*[contains(text(),\"描述\")]/following::*[@contenteditable=\"true\"][1]",
@@ -227,6 +229,7 @@
     ]
   },
   "xiaohongshu": {
+    "works": {"list_url": "https://creator.xiaohongshu.com/new/note-manager", "api_path": "/creator/note/user/posted"},
     "login_refresh": "button:has-text(\"刷新\")",
     "login_qr": ":text(\"APP扫一扫登录\")",
     "title": "input[placeholder*=\"填写标题\"]",

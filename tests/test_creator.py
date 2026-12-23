@@ -287,10 +287,10 @@ def test_plan_rows(tmpdb):  # noqa: F811
     assert (s["post_title"], s["ai"], s["fit"], s["descr"]) == ("", 1, 0, "赚钱")
 
 
-def test_works_sync_refused_for_new_platforms(tmpdb):  # noqa: F811
+def test_works_sync_allowed_for_new_platforms(tmpdb):  # noqa: F811
     aid = db.add_account("快", platform="kuaishou")
     db.set_account_state(aid, login_state="ok")
-    assert "不支持" in server._sync_block_reason(db.get_account(aid))
+    assert server._sync_block_reason(db.get_account(aid)) == ""
 
 
 def test_interrupted_ready_is_unconfirmed(tmpdb):  # noqa: F811

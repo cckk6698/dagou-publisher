@@ -5,11 +5,13 @@
 """
 from __future__ import annotations
 
+import os
 import re
 
-from . import db, platforms
+from . import db, direct, platforms
 
 LAST = "发布"
+UPLOADING = ("上传视频", "填标题", "填描述", "打话题", "等视频传完")   # 边传边填，这几步都可能还在传
 NOW: dict[int, dict] = {}   # 任务 id → {"steps", "i", "up"}；做完或失败后留着，重试时覆盖
 
 # 页面上自己显示的上传百分比：只认旁边写着「上传 / 传输」的，免得把别的百分号当进度
@@ -37,6 +39,34 @@ def at(tid: int, name: str) -> None:
         p.update(i=i, up=None)
 
 
+def again(tid: int) -> None:
+    """从头再来（上传失败自动重传）。"""
+    if p := NOW.get(tid):
+        p.update(i=0, up=None, file=None)
+
+
+def uploading(tid: int, aid: int, path) -> None:
+    """开始传了：记下文件多大、这个窗口此前已经上传过多少，用来算速度和还要多久。"""
+    p, r = NOW.get(tid), direct.RELAYS.get(aid)
+    if p and r:
+        p["file"] = (r, r.sent, os.path.getsize(path))
+
+
+def _pace(p: dict) -> dict:
+    """真实上传速度和还要多久。只在传视频的几步里有；没有数到就不显示，不估。"""
+    if not p.get("file") or p["steps"][p["i"]] not in UPLOADING:
+        return {"speed": None, "left": None}
+    got: dict = {}
+    r, before, size = p["file"]
+    v, done = r.speed(), min(size, r.sent - before)
+    if done < size * 0.02 and not p["up"] or (p["up"] or 0) >= 99 or done >= size:   # 刚开始，或已经传完在等平台处理
+        return {"speed": None, "left": None}
+    if not p["up"]:
+        got["up"] = min(99, round(done / size * 100))   # 平台页面没写百分比，用真实传出去的字节数
+    rest = size * (1 - p["up"] / 100) if p["up"] else size - done
+    return {**got, "speed": round(v), "left": round(rest / v) if v > 10240 else None}
+
+
 async def read_upload(page, tid: int, words: str) -> None:
     """读一次平台自己显示的上传百分比。读不到就算了。"""
     p = NOW.get(tid)
@@ -57,8 +87,9 @@ def get(t: dict) -> dict | None:
     if not p or t["state"] in ("queued", "paused", "cancelled") and not t.get("running"):
         return None
     n, i = len(p["steps"]), p["i"]
-    pct = 100 if t["state"] == "done" else min(99, int((i + (p["up"] or 0) / 100) / n * 100))
-    return {"pct": pct, "step": i + 1, "total": n, "name": p["steps"][i], "up": None if p["up"] is None else round(p["up"])}
+    r = {"up": None if p["up"] is None else round(p["up"]), **_pace(p)}
+    pct = 100 if t["state"] == "done" else min(99, int((i + (r["up"] or 0) / 100) / n * 100))
+    return {"pct": pct, "step": i + 1, "total": n, "name": p["steps"][i], **r}
 
 
 # ---------------- 失败说明 ----------------
@@ -72,6 +103,7 @@ RULES: list[tuple[str, str, str]] = [   # 报错里有什么 → 为什么、怎
     (r"素材文件不存在", "找不到视频文件，可能被移动、改名或删除了", "把视频放回原来的位置，或重新拖进来再发"),
     (r"封面图片(不存在|打不开)", "找不到或打不开封面图片", "重新选一张封面再发。从微信拖来的图可能会被微信清理，先另存一份"),
     (r"视频检查没通过", "视频文件没通过检查", "用播放器看一下视频是否正常，或重新导出后再发"),
+    (r"重传了一次还是不行", "视频传到一半失败了，自动重传一次也没成功，多半是网络不稳", "先看看网络（开着代理的话换个线路，或在代理里让国内网站直连），再点「重试」"),
     (r"上传失败|格式不支持|文件过大", "平台没有收下这个视频", "看看网络、视频格式和大小，再点「重试」"),
     (r"传完超时|转码超时", "等了很久，视频还没传完", "网络可能太慢。换个时间或关掉别的下载，再点「重试」"),
     (r"打不开.{0,8}(发布|发表)页|ERR_|无法访问", "平台的页面打不开，多半是网络问题", "先看看网页能不能上，再点「重试」"),
@@ -93,7 +125,7 @@ def explain(t: dict) -> dict | None:
     raw = re.sub(r"^(\w*(Error|Exception)):\s*", "", err)
     raw = re.sub(r"（[^（）]*重新校准[^（）]*）|（截图 [^（）]*）", "", raw).splitlines()[0] if raw else ""
     why, todo = hit or (raw or "没有记下原因", f"按上面说的改好，再点「重试」")
-    if not hit and re.match(r"\w*(Error|Exception)\b", err):   # 程序自己的错，原文对用户没用
+    if not hit and re.match(r"[A-Za-z]\w*(:|$)", err):   # 程序自己的错，原文对用户没用
         why, todo = "软件在这一步出错了", "先点「重试」；还是不行，把这条的「日志」截图发给我"
     if "演练" in err:
         return {"why": "这是演练，只填写不发布", "sent": "没有发出去", "todo": ""}

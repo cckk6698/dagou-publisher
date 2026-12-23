@@ -97,7 +97,20 @@ def render(src, info, platform, folder):
     return out, note
 
 
+_checked: dict = {}
+
+
 def check_video(path, info, size):
+    """同一个文件查过一次就记住：一条视频发几个平台，不用每个平台都从头解码一遍。"""
+    st = Path(path).stat()
+    key = (str(path), st.st_size, st.st_mtime_ns, size)
+    if key not in _checked:
+        _checked[key] = _check(path, info, size)
+    errors, warnings = _checked[key]
+    return list(errors), list(warnings)
+
+
+def _check(path, info, size):
     """检查成片：能否完整解码、尺寸、时长、黑屏、静音。size 为 None 时不核对尺寸。"""
     errors, warnings = [], []
     got = probe(path)

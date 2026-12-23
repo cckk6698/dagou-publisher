@@ -146,7 +146,7 @@
                 <input id="sameGap" type="number" min="5" placeholder="10" title="同一账号两次发表至少隔这么久；定时发布时按它把同账号的后几条往后顺延" />
               </label>
             </div>
-            <div class="hint">账号间隔：任意两条任务之间随机等待，最少 30 秒。同号间隔：同一账号两次发表之间至少隔这么久，最少 5 分钟；填了定时的话，同账号第 2、3…条的定时会按它自动往后顺延。</div>
+            <div class="hint">账号间隔：同一个平台的两条任务之间随机等待，最少 30 秒；换平台只等 5~15 秒。同号间隔：同一账号两次发表之间至少隔这么久，最少 5 分钟；填了定时的话，同账号第 2、3…条的定时会按它自动往后顺延。</div>
           </div>
           <div class="card">
             <div class="card-title">发布内容</div>
@@ -335,7 +335,7 @@
             </div>
             <div class="stat-grid mini" id="wkTiles"></div>
             <table class="table works">
-              <thead><tr><th>封面</th><th>账号</th><th>描述</th><th>状态</th><th>发表时间（北京）</th><th>播放</th><th>点赞</th><th>评论</th><th>转发</th><th>推荐</th><th>带来关注</th></tr></thead>
+              <thead><tr><th>封面</th><th>账号</th><th>描述</th><th>状态</th><th>发表时间（北京）</th><th>播放</th><th>点赞</th><th>评论</th><th>转发</th><th>推荐 / 收藏</th><th>带来关注</th></tr></thead>
               <tbody id="wkBody"></tbody>
             </table>
           </div>
@@ -498,6 +498,11 @@
         </div>
         <div class="subpage" id="sub-settings-proxy">
           <div class="card">
+            <div class="card-title">国内平台直接走网线</div>
+            <label class="chk"><input type="checkbox" id="setDirect" /> 开启（推荐）</label>
+            <div class="hint">开着 v2rayN 一类代理软件时，它一卡，视频就传不上去。开启后，大o狗打开四个平台的页面时直接用这台电脑的网线或 Wi-Fi，不经过代理软件，也不改它的任何设置。走不通会自动换回原来的走法。给账号单独选了代理的，还是走那个代理。下次打开平台页面时生效。</div>
+          </div>
+          <div class="card">
             <div class="card-title">代理 <span class="hint">可选。让某个账号固定走另一条网络，大多数人不用填</span></div>
             <table class="table">
               <thead><tr><th>备注名</th><th>地址</th><th>账号密码</th><th>哪些账号在用</th><th>操作</th></tr></thead>
@@ -521,7 +526,7 @@
         <div class="subpage" id="sub-settings-notify">
           <div class="card">
             <div class="card-title">定时刷新作品数据</div>
-            <div class="hint">打开后，已登录的账号到点就在后台最小化打开视频号助手读一次作品列表（只读），播放流速和提醒规则靠它。队列发布时自动让路，同一时间只开一个浏览器。</div>
+            <div class="hint">打开后，已登录的视频号到点就在后台最小化打开视频号助手读一次作品列表（只读；抖音、快手、小红书只在你点「同步作品」时读，免得开得太勤），播放流速和提醒规则靠它。队列发布时自动让路，同一时间只开一个浏览器。</div>
             <table class="table">
               <tr><td>定时刷新</td><td><label class="chk"><input type="checkbox" id="setMonitorOn" /> 开启</label></td></tr>
               <tr><td>每个账号（分钟）</td><td><input type="number" class="num" id="setMonMin" /> ~ <input type="number" class="num" id="setMonMax" /> <span class="hint">最少 30 分钟</span></td></tr>

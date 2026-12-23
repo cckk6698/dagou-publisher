@@ -36,6 +36,7 @@ def defaults() -> dict:
         "hot_rate": 0, "cold_hours": 2, "cold_views": 0,
         # 通知
         "notify_need_you": True, "notify_offline": True, "notify_task_failed": True, "notify_rules": True,
+        "direct_net": True,     # 平台页面直接走网线，不经过代理软件，见 direct.py
         "toast_on": True, "sound_on": True, "webhooks": [],
     }
 
@@ -46,7 +47,7 @@ RANGES = {
     "monitor_min": (30, 720), "monitor_max": (30, 1440), "fresh_hours": (0, 24), "fresh_min": (10, 120), "fresh_max": (10, 240),
     "hot_rate": (0, 10_000_000), "cold_hours": (1, 72), "cold_views": (0, 10_000_000),
 }
-BOOLS = ("monitor_on", "notify_need_you", "notify_offline", "notify_task_failed", "notify_rules", "toast_on", "sound_on")
+BOOLS = ("monitor_on", "notify_need_you", "notify_offline", "notify_task_failed", "notify_rules", "toast_on", "sound_on", "direct_net")
 NAMES = {"min_gap": "账号间隔下限", "max_gap": "账号间隔上限", "keepalive_hours": "保鲜间隔", "login_ttl_hours": "登录时效提醒",
          "monitor_min": "监控间隔下限", "monitor_max": "监控间隔上限", "fresh_hours": "新作品时长", "fresh_min": "新作品间隔下限",
          "fresh_max": "新作品间隔上限", "hot_rate": "流速提醒阈值", "cold_hours": "低播放检查时间", "cold_views": "低播放阈值"}

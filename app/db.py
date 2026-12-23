@@ -635,7 +635,7 @@ def get_task(tid: int) -> dict | None:
 TRANSITIONS: dict[str, set[str]] = {
     "queued": {"uploading", "failed", "paused", "cancelled"},
     "uploading": {"transcoding", "failed", "cancelled"},      # cancelled：用户中途停下，这时还没点发布
-    "transcoding": {"ready", "failed", "cancelled"},
+    "transcoding": {"ready", "failed", "cancelled", "uploading"},   # uploading：上传失败自动重传
     "ready": {"posting", "uploading", "failed", "paused", "cancelled"},
     "posting": {"done", "failed"},
     "failed": {"queued", "cancelled"},

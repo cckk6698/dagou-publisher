@@ -119,11 +119,11 @@ def test_scope_filters(tmpdb):  # noqa: F811
     assert code(server.list_works(account_ids="a")) == 400
     k = db.add_account("快", platform="kuaishou")
     rows = {r["id"]: r for r in run(server.monitor_status())["accounts"]}
-    assert rows[k]["supported"] is False and rows[b]["supported"] is True
+    assert rows[k]["supported"] and rows[b]["supported"] and rows[b]["timed"] and not rows[k]["timed"]
     st = {a["id"]: a for a in run(server.state())["accounts"]}
     assert st[b]["synced_at"] is None and st[b]["synced_n"] == 1
     db.set_account_state(k, login_state="ok")
-    assert code(server.sync_all(server.SyncAllIn(ids=[k]))) in (400, 409)
+    assert code(server.sync_all(server.SyncAllIn(ids=[b]))) == 400          # b 还没登录
 
 
 # ---------- 机器人 ----------

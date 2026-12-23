@@ -24,6 +24,7 @@ class Platform:
     one_click: bool = False     # 填好后能不能由用户在大o狗分发版里点一次「发布」；不能的在平台页面里自己点
     shell: bool = False         # True = 用软件自带的窗口（shellwin.py），不用本机 Chrome
     supports: frozenset = field(default_factory=frozenset)
+    no_counts: tuple = ()       # 平台的作品列表里没有的数字，界面显示「—」，不当成 0
 
     @property
     def host(self) -> str:
@@ -36,13 +37,13 @@ _ALL = [
              supports=frozenset({"schedule", "draft", "location", "collection", "activity", "original",
                                  "short_title", "comment", "works", "profile", "keepalive", "ai"})),
     Platform("douyin", "抖音", "https://creator.douyin.com/creator-micro/content/upload",
-             "https://creator.douyin.com/creator-micro/content/upload", 30, 1000, 5, True, shell=True, supports=frozenset({"title", "ai"})),
+             "https://creator.douyin.com/creator-micro/content/upload", 30, 1000, 5, True, shell=True, supports=frozenset({"title", "ai", "works"}), no_counts=("follows",)),
     Platform("kuaishou", "快手", "https://cp.kuaishou.com/article/publish/video",
-             "https://cp.kuaishou.com/article/publish/video", 0, 500, 4, True, supports=frozenset({"title", "ai"})),
+             "https://cp.kuaishou.com/article/publish/video", 0, 500, 4, True, supports=frozenset({"title", "ai", "works"}), no_counts=("forwards", "favs", "follows")),
     # 小红书对程序代发查得最严，最后一步只能由用户在平台页面里点
     Platform("xiaohongshu", "小红书", "https://creator.xiaohongshu.com/publish/publish?from=homepage&target=video",
              "https://creator.xiaohongshu.com/publish/publish?from=homepage&target=video", 20, 1000, 10, False,
-             supports=frozenset({"title", "ai"})),
+             supports=frozenset({"title", "ai", "works"}), no_counts=("follows",)),
 ]
 PLATFORMS: dict[str, Platform] = {p.code: p for p in _ALL}
 
@@ -58,4 +59,4 @@ def of(account: dict) -> Platform:
 
 def public() -> list[dict]:
     return [{"code": p.code, "name": p.name, "title_max": p.title_max, "descr_max": p.descr_max, "tags_max": p.tags_max,
-             "one_click": p.one_click, "shell": p.shell, "supports": sorted(p.supports)} for p in _ALL]
+             "one_click": p.one_click, "shell": p.shell, "supports": sorted(p.supports), "no_counts": p.no_counts} for p in _ALL]

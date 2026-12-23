@@ -1,4 +1,4 @@
-"""T13：作品列表同步（只读，不改平台上的任何东西）。
+"""T13：作品列表同步（只读，不改平台上的任何东西）。下面先是视频号，抖音 / 快手 / 小红书见 read_other。
 
 做法：用该账号的 Chrome（最小化）打开视频号助手「内容管理 → 视频」页，监听页面**自己**发出的作品列表请求的响应，
 解析后写进本地 works 表。不自己构造接口请求、不逆向签名；页面怎么加载我们就怎么读。
@@ -23,13 +23,14 @@ from typing import Callable
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
-from . import db, schedule, session
+from . import creator, db, platforms, schedule, session
 from .session import SEL
 
 log = logging.getLogger("sph.works")
 
 MAX_PAGES = 50          # 每页 20 条，最多 1000 条；再多的本次不读（complete=0）
 FIRST_WAIT_SEC = 20     # 打开页面后等第一页数据
+OTHER_WAIT_SEC = 40     # 抖音 / 快手 / 小红书的页面打开得慢些
 NEXT_WAIT_SEC = 15      # 翻页后等下一页数据
 
 
@@ -106,6 +107,163 @@ def parse_page(body) -> tuple[list, int | None, bool]:
         raise SyncError("作品列表数据格式变了（没有 data.list），需要重新实测")
     total = data.get("totalCount")
     return data["list"], (_int(total) if total is not None else None), bool(data.get("continueFlag"))
+
+
+# ---------------- 抖音 / 快手 / 小红书 ----------------
+# 同一个做法：打开平台自己的作品管理页，只看页面自己加载的列表。字段 2026-12-23 在真实账号上看过。
+def _row(oid, **kw) -> dict:
+    base = {"object_id": str(oid), "descr": "", "short_title": "", "cover_url": "", "duration": None, "created_at": None, "publish_at": None,
+            "state": "published", "visible_type": None, "views": 0, "likes": 0, "comments": 0, "forwards": 0, "favs": 0, "follows": 0}
+    return {**base, **kw}
+
+
+def _list(data, key: str) -> list:
+    if not isinstance(data, dict) or not isinstance(data.get(key), list):
+        raise SyncError("作品列表数据格式变了，需要重新实测")
+    return data[key]
+
+
+def ks_page(body) -> tuple[list, int | None, bool | None]:
+    if not isinstance(body, dict) or _int(body.get("result")) != 1:
+        raise SyncError(f"快手返回错误：{(body or {}).get('message') if isinstance(body, dict) else '不认识的数据'}")
+    items = _list(body.get("data"), "list")
+    total = body["data"].get("total")
+    return items, (_int(total) if total is not None else None), None   # 没说还有没有下一页，按总数判断
+
+
+def ks_item(it: dict, now: float | None = None) -> dict | None:
+    if not isinstance(it, dict) or not it.get("workId"):
+        return None
+    at = _ts(_int(it.get("uploadTime")) // 1000)
+    return _row(it["workId"], descr=(it.get("title") or "").strip(), cover_url=it.get("publishCoverUrl") or "",
+                duration=_int(it.get("durationSecond")) or None, created_at=at, publish_at=at,
+                views=_int(it.get("playCount")), likes=_int(it.get("likeCount")), comments=_int(it.get("commentCount")))
+
+
+def xhs_page(body) -> tuple[list, int | None, bool]:
+    if not isinstance(body, dict) or not body.get("success"):
+        raise SyncError(f"小红书返回错误：{body.get('msg') if isinstance(body, dict) else '不认识的数据'}")
+    data = body.get("data")
+    items = _list(data, "notes")
+    total = next((_int(t.get("notes_count")) for t in data.get("tags") or [] if t.get("checked")), None)
+    return items, total, _int(data.get("page")) >= 0   # page=-1 就是最后一页
+
+
+def xhs_item(it: dict, now: float | None = None) -> dict | None:
+    if not isinstance(it, dict) or not it.get("id"):
+        return None
+    plan = _int(it.get("schedule_post_time"))
+    plan = plan // 1000 if plan > 10**11 else plan
+    at = _ts(it.get("visible_time")) or it.get("time") or None
+    return _row(it["id"], short_title=(it.get("display_title") or "").strip(),
+                cover_url=((it.get("images_list") or [{}])[0].get("url") or "").replace("http://", "https://", 1),
+                duration=_int((it.get("video_info") or {}).get("duration")) or None, created_at=at, publish_at=_ts(plan) or at,
+                state="scheduled" if plan > (time.time() if now is None else now) else "published",
+                visible_type=1 if not _int(it.get("permission_code")) else 100 + _int(it["permission_code"]),
+                views=_int(it.get("view_count")), likes=_int(it.get("likes")), comments=_int(it.get("comments_count")),
+                forwards=_int(it.get("shared_count")), favs=_int(it.get("collected_count")))
+
+
+def dy_page(body) -> tuple[list, int | None, bool]:
+    if not isinstance(body, dict) or _int(body.get("status_code")) != 0:
+        raise SyncError(f"抖音返回错误：{body.get('status_msg') or body.get('status_code') if isinstance(body, dict) else '不认识的数据'}")
+    items = body["aweme_list"] if body.get("aweme_list") else [] if "aweme_list" in body else _list(body, "aweme_list")   # 一条都没有时是 null
+    total = body.get("total")
+    return items, (_int(total) if total is not None else None), bool(body.get("has_more"))
+
+
+def dy_item(it: dict, now: float | None = None) -> dict | None:
+    if not isinstance(it, dict) or not it.get("aweme_id"):
+        return None
+    st, n, at = it.get("status") or {}, it.get("statistics") or {}, _int(it.get("create_time"))
+    if st.get("is_delete"):
+        return None
+    bad = st.get("is_prohibited") or _int((it.get("review_struct") or {}).get("status")) == 3   # 3 = 页面上标「流量减少」
+    return _row(it["aweme_id"], descr=(it.get("desc") or "").strip(), cover_url=((it.get("Cover") or {}).get("url_list") or [""])[0],
+                duration=_int(it.get("duration")) // 1000 or None, created_at=_ts(at), publish_at=_ts(at),
+                state="disabled" if bad else "scheduled" if at > (time.time() if now is None else now) else "published",
+                visible_type=1 if not _int(st.get("private_status")) and not st.get("is_private") else 100 + _int(st.get("private_status")),
+                views=_int(n.get("play_count")), likes=_int(n.get("digg_count")), comments=_int(n.get("comment_count")),
+                forwards=_int(n.get("share_count")), favs=_int(n.get("collect_count")))
+
+
+READERS: dict[str, tuple[Callable, Callable]] = {"douyin": (dy_page, dy_item), "kuaishou": (ks_page, ks_item), "xiaohongshu": (xhs_page, xhs_item)}
+
+
+async def read_other(page: Page, code: str, report: Callable[[str], None] | None = None) -> dict:
+    """抖音 / 快手 / 小红书：打开作品管理页读列表。返回和 read_works 一样。"""
+    p, W, (parse, item) = platforms.get(code), SEL[code]["works"], READERS[code]
+    say = report or (lambda _s: None)
+    q: asyncio.Queue = asyncio.Queue()
+
+    def on_resp(resp) -> None:
+        if W["api_path"] in resp.url and W.get("api_query", "") in resp.url and resp.request.method != "OPTIONS":
+            q.put_nowait(resp)
+
+    async def gone() -> bool:
+        return await creator.login_status(page, p) == "need_scan"
+
+    page.on("response", on_resp)
+    rows: dict[str, dict] = {}
+    total, complete, note = None, False, ""
+    try:
+        try:
+            await page.goto(W["list_url"], wait_until="domcontentloaded")
+        except PlaywrightError as e:
+            raise SyncError(f"打不开{p.name}的作品管理页，看看网络") from e
+        for n in range(MAX_PAGES):
+            end = time.monotonic() + (OTHER_WAIT_SEC if n == 0 else NEXT_WAIT_SEC)
+            resp = None
+            while resp is None and time.monotonic() < end:
+                try:
+                    resp = await asyncio.wait_for(q.get(), timeout=2)
+                except asyncio.TimeoutError:
+                    if await creator.needs_human(page, code) and not await gone():
+                        raise SyncError(f"{p.name}要求安全验证。到「账号管理」点这个账号，在它的后台里自己完成验证，再同步") from None
+            if resp is None:
+                if n:
+                    note = f"翻到第 {n + 1} 页后没等到数据，只同步到一部分"
+                    break
+                if await gone():
+                    raise NeedLogin("登录已失效，请先在账号管理里重新扫码")
+                raise SyncError(f"没等到{p.name}的作品列表。可能网络慢，过一会再同步；一直不行就是平台改版了")
+            try:
+                body = await resp.json()
+            except Exception as e:  # noqa: BLE001  页面已跳走、响应体读不到
+                if n == 0:
+                    raise SyncError(f"读不到{p.name}的作品列表，再同步一次试试") from e
+                note = f"第 {n + 1} 页数据读不到，只同步到一部分"
+                break
+            items, t, more = parse(body)
+            total = t if t is not None else total
+            before = len(rows)
+            for r in filter(None, map(item, items)):
+                rows[r["object_id"]] = r
+            say(f"已读 {len(rows)}" + (f" / {total}" if total is not None else ""))
+            if not (len(rows) < (total or 0) if more is None else more):
+                complete = True
+                break
+            if n and len(rows) == before or not await _scroll_more(page, q):
+                note = f"作品太多，只同步到最近的 {len(rows)} 条"
+                break
+    finally:
+        page.remove_listener("response", on_resp)
+    return {"rows": list(rows.values()), "total": total, "complete": complete, "note": note}
+
+
+async def _scroll_more(page: Page, q: asyncio.Queue) -> bool:
+    """滚到底，让页面自己加载下一页。列表常在页面里的一块小框里滚，所以把能滚的都滚到底。"""
+    for _ in range(4):
+        try:
+            await page.evaluate("""() => { for (const e of [document.scrollingElement, ...document.querySelectorAll('div,main,section')])
+                if (e && e.scrollHeight > e.clientHeight + 40 && /auto|scroll|overlay/.test(getComputedStyle(e).overflowY + (e === document.scrollingElement ? 'auto' : '')))
+                  e.scrollTop = e.scrollHeight; }""")
+        except PlaywrightError:
+            return False
+        await page.wait_for_timeout(1500)
+        if not q.empty():
+            return True
+    return False
 
 
 def _is_login_page(url: str) -> bool:
@@ -205,7 +363,8 @@ async def sync_account(account: dict, report: Callable[[str], None] | None = Non
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         say("reading")
         try:
-            res = await read_works(page, say)
+            code = platforms.of(account).code
+            res = await (read_works(page, say) if code == platforms.SPH else read_other(page, code, say))
         except NeedLogin:
             db.set_account_state(account["id"], login_state="expired")
             raise
