@@ -2,24 +2,26 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
 import os
 import random
 import re
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import (assetmeta, comment, config, copytext, creator, db, direct, dispatch, dock, media, monitor, notify, platforms, postfields, progress,
-               publisher, qqbot, relocate, schedule, session, settings, transfer, wecombot, works)
+from . import (assetmeta, comment, comments, config, copytext, creator, db, direct, dispatch, dock, insights, media, monitor, notify, platforms, postfields, precheck, progress,
+               publisher, qqbot, relocate, schedule, session, settings, transfer, verify, wecombot, works)
 
 DESCR_MAX = 1000  # T3 实测：描述超过 1000 字页面报错、发表按钮置灰
 
@@ -66,8 +68,11 @@ SYNC_ALL_GAP = (20, 60)
 # T15：数据监控循环（设置里打开才干活）+ 通知循环
 _monitor: asyncio.Task | None = None
 _notifier: asyncio.Task | None = None
+_auto: tuple[int, asyncio.Task] | None = None   # 自动同步正在跑的：账号、任务。用户要用这个软件时马上让开，见 _yield_auto
+_works_auto: set[int] = set()     # 最近一次同步是自动的账号：界面不弹提示
 _monitor_state: dict = {"current": "", "results": {}}  # results: 账号 → {at, result}
 MONITOR_TICK = 60
+MONITOR_FIRST = 40    # 刚打开软件先让用户用，过这么多秒再开始自动同步
 
 
 _jobs: set[asyncio.Task] = set()   # 扫码、同步作品、补评论这些后台活；关软件时要一起停，不然浏览器会留着
@@ -98,9 +103,11 @@ async def lifespan(_app: FastAPI):
     await wecombot.sync(settings.bots())
     # 上次异常退出：账号可能卡在 busy、任务可能卡在中间状态，启动时复位（本进程刚起，不可能有任务在跑）
     db.execute("UPDATE accounts SET status='idle' WHERE status='busy'")
+    db.execute("UPDATE comments SET reply_state='unsure', reply_error='软件关了，不确定发出去没有，请到平台看一眼' WHERE reply_state='sending'")
     n = db.recover_interrupted()
     if n:
         logging.getLogger("sph.server").warning("复位了 %s 条上次中断的任务", n)
+    db.fix_hidden_snapshots()
     db.backfill_snapshots()  # T14：老数据补一行当天快照
     _spawn(direct.nic())   # 先查好真实网卡，第一次开平台页面就不用等
     _keepalive = asyncio.create_task(session.keepalive_loop(skip=_account_occupied))
@@ -213,6 +220,9 @@ class AccountOverride(BaseModel):
 class PlatOpts(BaseModel):
     ai: bool = False
     fit: bool = False
+    title: str | None = None         # 这个平台单独的文案版本（可含 {标题}）；没给 = 用通用文案自动改。视频号的 title 是短标题
+    descr: str | None = None
+    topics: str | None = None
 
 
 class DraftIn(BaseModel):
@@ -235,6 +245,7 @@ async def state() -> dict:
         a["open_job"] = _open_jobs.get(a["id"], "")
         a["backend"] = session.backend_info(a["id"])
         a["works_job"] = _works_jobs.get(a["id"], "")
+        a["works_auto"] = a["id"] in _works_auto
     assets = db.list_assets()
     for s in assets:
         s["missing"] = not os.path.isfile(s["path"])
@@ -258,6 +269,7 @@ async def state() -> dict:
         "next_at": publisher.next_at(on),
         "sync_all": {**_sync_all_state, "running": _sync_all_running()} if _sync_all_state else None,
         "unread": db.q1("SELECT COUNT(*) n FROM events WHERE read=0")["n"],
+        "comments_unread": db.q1("SELECT COUNT(*) n FROM comments WHERE mine=0 AND seen=0")["n"],
         "monitor": {"on": bool(settings.get_all()["monitor_on"]), "current": _monitor_state["current"]},
     }
 
@@ -395,6 +407,7 @@ async def del_account(aid: int) -> dict:
     acc = db.get_account(aid)
     if not acc:
         raise HTTPException(404, "账号不存在")
+    await _yield_auto()
     if _account_occupied(aid) or acc["status"] == "busy" or session.profile_in_use(acc):
         raise HTTPException(409, "这个账号的窗口开着或正在执行任务，等它结束再删")
     src = Path(acc["profile_dir"])
@@ -416,6 +429,9 @@ async def login_account(aid: int) -> dict:
     acc = db.get_account(aid)
     if not acc:
         raise HTTPException(404, "账号不存在")
+    if _login_running(aid):
+        return {"state": _login_jobs[aid], "hint": "扫码窗口已经打开，请在那个窗口里扫码"}
+    await _yield_auto()
     if _login_running(aid):
         return {"state": _login_jobs[aid], "hint": "扫码窗口已经打开，请在那个窗口里扫码"}
     if aid in publisher.MANUAL_OPEN:
@@ -476,6 +492,10 @@ async def open_backend(aid: int) -> dict:
         raise HTTPException(404, "账号不存在")
     if aid in publisher.MANUAL_OPEN:
         return {"state": _open_jobs.get(aid, "open"), "hint": ""}
+    if _auto and _auto[0] == aid:
+        await _yield_auto()
+        if aid in publisher.MANUAL_OPEN:      # 等的时候又点了一次
+            return {"state": _open_jobs.get(aid, "open"), "hint": ""}
     if len(_open_stops) >= MAX_BACKENDS:
         raise HTTPException(409, f"已经开了 {MAX_BACKENDS} 个账号的后台，先关掉一个标签页")
     if _login_running(aid):
@@ -528,6 +548,7 @@ async def sync_works(aid: int) -> dict:
     acc = db.get_account(aid)
     if not acc:
         raise HTTPException(404, "账号不存在")
+    await _yield_auto()
     if _works_running(aid):
         return {"state": _works_jobs[aid], "hint": "正在同步这个账号"}
     if _sync_all_running():
@@ -538,6 +559,7 @@ async def sync_works(aid: int) -> dict:
     if reason:
         raise HTTPException(400 if reason.startswith("未登录") else 409, reason)
     _works_jobs[aid] = "opening"
+    _works_auto.discard(aid)
     _spawn(_run_sync(acc))
     return {"state": "opening", "hint": "正在后台打开作品管理页读列表（窗口最小化），约半分钟"}
 
@@ -564,17 +586,22 @@ async def _run_sync(acc: dict) -> str:
         _works_jobs[aid] = s
 
     try:
-        r = await works.sync_account(acc, report=_set)
-        msg = f"读到 {r['fetched']} 条，新增 {r['new']}" + (f"，{r['gone']} 条已不在平台" if r["gone"] else "")
+        s = settings.get_all()
+        read = (lambda page, say: comments.read(page, acc, say)) if s["comments_on"] and comments.supported(acc) else None
+        r = await works.sync_account(acc, report=_set, after=read)
+        msg = f"读到 {r['fetched']} 条，新增 {r['new']}" + (f"，{r['gone']} 条已不在平台" if r["gone"] else "") + (f"，新评论 {r['comments']} 条" if r.get("comments") else "")
         _set(f"ok: {msg}" + (f"（{r['note']}）" if r["note"] else ""))
         try:  # T15：手动 / 全部 / 监控同步之后都按规则检查；规则出错不影响同步结果
-            monitor.check_rules(aid, settings.get_all())
+            verify.alert_review(aid, r.get("bad") or [])
+            verify.after_sync(aid, r["complete"])
+            monitor.check_rules(aid, s)
         except Exception:  # noqa: BLE001
             logging.getLogger("sph.server").exception("规则检查异常 账号=%s", aid)
     except asyncio.CancelledError:
         _set("error: 已停止")
         raise
     except (works.SyncError, session.ProfileBusyError) as e:
+        logging.getLogger("sph.server").warning("作品同步没成 账号=%s：%s", aid, e)
         _set(f"error: {e}")
     except Exception as e:  # noqa: BLE001
         logging.getLogger("sph.server").exception("作品同步异常 账号=%s", aid)
@@ -605,6 +632,7 @@ async def _sync_all_loop(ids: list[int]) -> None:
             st["results"].append({"nickname": name, "ok": False, "result": f"跳过：{reason}"})
             continue
         _works_jobs[aid] = "opening"
+        _works_auto.discard(aid)
         res = await _run_sync(acc)
         st["results"].append({"nickname": name, "ok": res.startswith("ok"), "result": res})
     st.update(done=len(ids), current="", finished_at=schedule.fmt(schedule.beijing_now()))
@@ -620,6 +648,7 @@ async def sync_all(only: SyncAllIn | None = None) -> dict:
     global _sync_all
     if _sync_all_running():
         return {"state": _sync_all_state, "hint": "正在同步作品"}
+    await _yield_auto()
     if _works_running():
         raise HTTPException(409, "有账号正在同步作品，等它结束")
     ids = [a["id"] for a in db.list_accounts() if a["login_state"] == "ok" and "works" in platforms.of(a).supports
@@ -642,8 +671,22 @@ async def sync_all_stop() -> dict:
 
 
 # ---------------- T15：数据监控 / 提醒 / 设置 ----------------
+async def _yield_auto() -> None:
+    """用户要扫码、看后台、发布、手动同步了：自动同步马上停下，等它的浏览器关掉。它没做完，过后会自己补。"""
+    if _auto and not _auto[1].done():
+        aid, job = _auto
+        job.cancel()
+        await asyncio.wait({job}, timeout=20)
+        _works_jobs.pop(aid, None)
+        monitor.forget(aid)
+
+
+def _worker_on() -> bool:
+    return _worker is not None and not _worker.done()
+
+
 def _monitor_skip_reason() -> str:
-    if publisher.RUNNING:
+    if publisher.RUNNING or _worker_on():
         return "队列正在发布"
     if _sync_all_running():
         return "正在同步作品"
@@ -658,8 +701,8 @@ async def _monitor_tick(s: dict, sleep=asyncio.sleep) -> int | None:
     掉登录由 works.sync_account 置 expired → 触发「账号掉线」提醒。"""
     if _monitor_skip_reason():
         return None
-    # 只定时读视频号；另外三家对频繁打开更敏感，用户点「同步作品」才读
-    ids = [a["id"] for a in db.list_accounts() if a["login_state"] == "ok" and platforms.of(a).code == platforms.SPH
+    global _auto
+    ids = [a["id"] for a in db.list_accounts() if a["login_state"] == "ok" and "works" in platforms.of(a).supports
            and not _account_occupied(a["id"])]
     aid = monitor.pick_due(ids, s)
     if aid is None:
@@ -671,10 +714,18 @@ async def _monitor_tick(s: dict, sleep=asyncio.sleep) -> int | None:
     _monitor_state["current"] = acc["nickname"]
     _works_jobs[aid] = "opening"
     monitor.mark_tried(aid)
+    _works_auto.add(aid)
+    job = asyncio.create_task(_run_sync(acc))
+    _auto = (aid, job)
     try:
-        res = await _run_sync(acc)
+        await asyncio.wait({job})
     finally:
         _monitor_state["current"] = ""
+        await _cancel(job)
+    if job.cancelled():      # 让给用户了
+        return None
+    res = job.result()
+    monitor.mark_result(aid, not res.startswith("error"))
     _monitor_state["results"][aid] = {"at": schedule.fmt(schedule.beijing_now()), "result": res}
     await sleep(random.randint(*SYNC_ALL_GAP))  # 下一个账号前随机等一会，不连着开浏览器
     return aid
@@ -682,9 +733,13 @@ async def _monitor_tick(s: dict, sleep=asyncio.sleep) -> int | None:
 
 async def _monitor_loop() -> None:
     log = logging.getLogger("sph.monitor")
+    await asyncio.sleep(MONITOR_FIRST)
     while True:
         try:
             s = settings.get_all()
+            if day := insights.daily_due(s):
+                if not db.q1("SELECT 1 x FROM events WHERE dedupe=?", (f"daily:{day}",)):
+                    db.add_event("daily", **insights.daily_report(day), dedupe=f"daily:{day}")
             if s["monitor_on"]:
                 await _monitor_tick(s)
         except asyncio.CancelledError:
@@ -701,7 +756,6 @@ async def monitor_status() -> dict:
     rows = monitor.account_rows(s)
     for r in rows:
         r["supported"] = can.get(r["id"], False)
-        r["timed"] = platforms.of(db.get_account(r["id"]) or {}).code == platforms.SPH
         last = _monitor_state["results"].get(r["id"])
         r["last_result"] = last["result"] if last else _works_jobs.get(r["id"], "")
         r["occupied"] = _account_occupied(r["id"])
@@ -721,13 +775,18 @@ def _ids(one: int | None, many: str | None):
 
 @app.get("/api/monitor/flows")
 async def monitor_flows(account_id: int | None = None, account_ids: str | None = None, sort: str = "rate", limit: int = 200) -> dict:
-    if sort not in ("rate", "gain", "views", "time"):
-        raise HTTPException(400, "排序只能是 rate / gain / views / time")
+    if sort not in ("rate", "gain", "views", "time", "likes", "comments"):
+        raise HTTPException(400, "排序只能是 rate / gain / views / time / likes / comments")
     rows = [r for r in db.work_flows(_ids(account_id, account_ids)) if r["state"] == "published"]
     key = {"rate": lambda r: (r["rate"] is not None, r["rate"] or 0), "gain": lambda r: (r["gain"] is not None, r["gain"] or 0),
-           "views": lambda r: r["views"], "time": lambda r: r["publish_at"] or ""}[sort]
+           **{m: lambda r, m=m: (r["gains"][m] is not None, r["gains"][m] or 0, r[m]) for m in ("likes", "comments")}, "views": lambda r: r["views"], "time": lambda r: r["publish_at"] or ""}[sort]
     rows.sort(key=key, reverse=True)
-    return {"works": rows[:max(1, min(limit, 500))]}
+    total = {}
+    for m in db.FLOW_METRICS:   # 合计：平台不给这个数字的账号不算；一个能比的都没有 = None
+        ok = [r for r in rows if m not in platforms.of(db.get_account(r["account_id"]) or {}).no_counts]
+        got = [r["gains"][m] for r in ok if r["gains"][m] is not None]
+        total[m] = {"now": sum(r[m] for r in ok) if ok else None, "gain": sum(got) if got else None}
+    return {"works": rows[:max(1, min(limit, 500))], "total": total}
 
 
 @app.get("/api/events")
@@ -901,6 +960,7 @@ async def comment_again(tid: int) -> dict:
     acc = db.get_account(t["account_id"])
     if not acc:
         raise HTTPException(404, "账号不存在")
+    await _yield_auto()
     if _works_running() or _sync_all_running():
         raise HTTPException(409, "有账号正在同步作品，等它结束（不同时开多个浏览器）")
     reason = _sync_block_reason(acc)
@@ -933,11 +993,12 @@ async def stats_overview(days: int = 30, account_id: int | None = None) -> dict:
 @app.get("/api/works")
 async def list_works(account_id: int | None = None, account_ids: str | None = None, q: str = "", state: str = "", sort: str = "time",
                      limit: int = 500) -> dict:
-    if state and state not in ("published", "scheduled", "disabled", "gone"):
-        raise HTTPException(400, "状态筛选只能是 published / scheduled / disabled / gone")
+    if state and state not in ("published", "scheduled", "disabled", "gone", "hidden"):
+        raise HTTPException(400, "状态筛选只能是 published / scheduled / disabled / gone / hidden")
     rows = db.list_works(_ids(account_id, account_ids), q.strip(), state, sort, limit=limit)
     keys = ("views", "likes", "comments", "forwards", "favs")
-    summary = {"count": len(rows), **{k: sum(r[k] or 0 for r in rows) for k in keys}}
+    shown = [r for r in rows if r["visible_type"] != db.HIDDEN]   # 抖音私密作品没有数字，不算进合计
+    summary = {"count": len(shown), "hidden": len(rows) - len(shown), **{k: sum(r[k] or 0 for r in shown) for k in keys}}
     sync = db.q1("SELECT * FROM works_sync WHERE account_id=?", (account_id,)) if account_id else None
     return {"works": rows, "summary": summary, "sync": sync}
 
@@ -1083,6 +1144,183 @@ async def del_asset(aid: int) -> dict:
 
 
 # ---------------- 发布 ----------------
+RATIOS = {"3x4": (1080, 1440), "4x3": (1440, 1080), "16x9": (1440, 810)}
+
+
+def _cover_for(path: str, plat) -> str:
+    """封面制作会一次出几种比例：按平台挑对应的那张；自己选的图片原样用。"""
+    f = Path(path)
+    want = next((k for k, v in RATIOS.items() if v == plat.cover), "3x4")
+    if f.parent.parent == config.DATA / "covers" and (other := f.with_name(want + f.suffix)).is_file():
+        return str(other)
+    return path
+
+
+class CoverIn(BaseModel):
+    images: dict[str, str]           # 比例 → data:image/jpeg;base64,…（界面里画好的）
+
+
+@app.get("/api/assets/{aid}/file")
+async def asset_file(aid: int) -> FileResponse:
+    """素材原文件，给封面制作里的播放器看。只在本机。"""
+    a = db.q1("SELECT path FROM assets WHERE id=? AND kind='video'", (aid,))
+    if not a or not os.path.isfile(a["path"]):
+        raise HTTPException(404, "原文件找不到了")
+    return FileResponse(a["path"])
+
+
+@app.get("/api/assets/{aid}/cover")
+async def asset_cover(aid: int) -> FileResponse:
+    a = db.q1("SELECT cover FROM assets WHERE id=?", (aid,))
+    if not a or not a["cover"] or not os.path.isfile(a["cover"]):
+        raise HTTPException(404, "没有封面")
+    return FileResponse(a["cover"], headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/assets/{aid}/cover")
+async def save_cover(aid: int, b: CoverIn) -> dict:
+    """存封面。放在数据文件夹的 covers 里，每次一个新文件夹，排着队的任务用的旧封面不会被换掉。"""
+    if not db.q1("SELECT 1 x FROM assets WHERE id=?", (aid,)):
+        raise HTTPException(404, "素材不存在")
+    if set(b.images) - set(RATIOS) or "3x4" not in b.images:
+        raise HTTPException(400, "封面比例不对")
+    made = {}
+    for k, v in b.images.items():
+        try:
+            head, _, raw = v.partition(",")
+            made[k] = base64.b64decode(raw, validate=True)
+        except ValueError as e:
+            raise HTTPException(400, "封面图片读不出来") from e
+        if head != "data:image/jpeg;base64" or made[k][:2] != b"\xff\xd8" or len(made[k]) > 8 * 2**20:
+            raise HTTPException(400, "封面图片读不出来")
+    folder = config.DATA / "covers" / f"{aid}_{time.time_ns():x}"
+    folder.mkdir(parents=True)
+    for k, raw in made.items():
+        (folder / f"{k}.jpg").write_bytes(raw)
+    db.execute("UPDATE assets SET cover=? WHERE id=?", (str(folder / "3x4.jpg"), aid))
+    return {"ok": True, "folder": str(folder)}
+
+
+@app.delete("/api/assets/{aid}/cover")
+async def drop_cover(aid: int) -> dict:
+    """不用这张封面了。图片文件留着，可能有排队的任务还要用。"""
+    db.execute("UPDATE assets SET cover=NULL WHERE id=?", (aid,))
+    return {"ok": True}
+
+
+class AdaptIn(BaseModel):
+    codes: list[str]
+    title: str = ""
+    descr: str = ""
+    topics: str = ""
+
+
+@app.post("/api/adapt")
+async def adapt(b: AdaptIn) -> dict:
+    """一份文案改成各平台的版本，给用户看和改。"""
+    return {"versions": {c: copytext.version(platforms.PLATFORMS[c], b.title, b.descr, b.topics) for c in b.codes if c in platforms.PLATFORMS}}
+
+
+# ---------------- 日历 / 对比 / 最佳时间 / 日报 ----------------
+@app.get("/api/calendar")
+async def get_calendar(start: str = "", days: int = 14) -> dict:
+    try:
+        return insights.calendar(start, min(max(days, 7), 35))
+    except ValueError as e:
+        raise HTTPException(400, "日期不对") from e
+
+
+@app.get("/api/compare")
+async def get_compare() -> dict:
+    return {"groups": insights.compare()}
+
+
+@app.get("/api/best-times")
+async def get_best_times() -> dict:
+    rows = insights.best_times()
+    for r in rows:
+        r["next"] = insights.next_slot(r["best"], platforms.get(r["platform"])) if "best" in r and platforms.get(r["platform"]).sched else ""
+    return {"accounts": rows, "need": insights.NEED}
+
+
+@app.get("/api/daily")
+async def get_daily() -> dict:
+    """看看今天的日报长什么样，不发出去。"""
+    return insights.daily_report()
+
+
+# ---------------- 评论 ----------------
+@app.get("/api/comments")
+async def get_comments(account_ids: str | None = None, unread: bool = False) -> dict:
+    ids = _ids(None, account_ids)
+    return {"comments": comments.listing(ids, unread), "unread": db.q1("SELECT COUNT(*) n FROM comments WHERE mine=0 AND seen=0")["n"],
+            "accounts": [{"id": a["id"], "ok": comments.supported(a)} for a in db.list_accounts()]}
+
+
+class SeenIn(BaseModel):
+    ids: list[int] | None = None     # 空 = 全部
+
+
+@app.post("/api/comments/seen")
+async def comments_seen(b: SeenIn) -> dict:
+    if b.ids is None:
+        db.execute("UPDATE comments SET seen=1")
+    elif b.ids:
+        db.execute(f"UPDATE comments SET seen=1 WHERE id IN ({','.join('?' * len(b.ids))})", tuple(b.ids))
+    return {"ok": True}
+
+
+class ReplyIn(BaseModel):
+    text: str
+
+
+@app.post("/api/comments/{cid}/reply")
+async def reply_comment(cid: int, b: ReplyIn) -> dict:
+    """用户点了「发出回复」才会到这里。只发一次；结果不明的不能再点，先去平台看。"""
+    c, text = db.q1("SELECT * FROM comments WHERE id=?", (cid,)), b.text.strip()
+    if not c:
+        raise HTTPException(404, "评论不存在")
+    if not text or len(text) > comments.MAX_LEN:
+        raise HTTPException(400, f"回复要写 1~{comments.MAX_LEN} 个字")
+    if c["reply_state"] == "sending":
+        raise HTTPException(409, "正在发这条回复")
+    if c["reply_state"] == "unsure" and c["reply"] == text:
+        raise HTTPException(409, "上一次可能已经发出去了，先到平台看一眼，免得发两遍")
+    acc = db.get_account(c["account_id"])
+    if not acc or not comments.supported(acc):
+        raise HTTPException(400, "这个平台不能在这里回复")
+    await _yield_auto()
+    if _works_running() or _sync_all_running():
+        raise HTTPException(409, "正在同步作品，等它结束再回")
+    if reason := _sync_block_reason(acc):
+        raise HTTPException(409, reason)
+    if acc["id"] in _comment_accounts:
+        raise HTTPException(409, "这个账号正在回另一条，等它发完")
+    _comment_accounts.add(acc["id"])
+    db.execute("UPDATE comments SET reply=?, reply_state='sending', reply_error='', seen=1 WHERE id=?", (text, cid))
+
+    async def job() -> None:
+        state, err = "failed", ""
+        try:
+            async with session.account_context(acc, headless=False, minimized=True) as ctx:
+                await comments.reply(ctx.pages[0] if ctx.pages else await ctx.new_page(), acc, cid, text)
+            state = "done"
+        except asyncio.CancelledError:
+            state, err = "unsure", "软件关了，不确定发出去没有，请到平台看一眼"
+            raise
+        except (comments.CommentsError, session.ProfileBusyError) as e:
+            state, err = "unsure" if comments.UNSURE in str(e) else "failed", str(e)
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("sph.server").exception("回复评论异常 #%s", cid)
+            err = "页面当时不听使唤，没有发出" + ("" if "Timeout" in type(e).__name__ else f"（{type(e).__name__}）")
+        finally:
+            _comment_accounts.discard(acc["id"])
+            db.execute("UPDATE comments SET reply_state=?, reply_error=? WHERE id=?", (state, err[:300], cid))
+
+    _spawn(job())
+    return {"ok": True}
+
+
 def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
     """T7：校验输入并算出每条任务（账号、素材、定时、描述、幂等键）；不合法抛 HTTPException(400/404)。"""
     asset_ids = list(p.asset_ids) or ([p.asset_id] if p.asset_id else [])
@@ -1121,7 +1359,8 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
     if gone := [f"{assets[i]['title'] or assets[i]['path']}：{w}" for i in dict.fromkeys(asset_ids) if (w := _asset_problem(assets[i]))]:
         raise HTTPException(400, "；".join(gone))
     others = [accounts[i] for i in dict.fromkeys(p.account_ids) if platforms.of(accounts[i]).code != platforms.SPH]
-    if others and (p.as_draft or start_text):  # 不能悄悄改成马上发 / 直接发，要用户自己分开排
+    others = [a for a in others if p.as_draft or start_text and not platforms.of(a).sched]
+    if others:  # 不能悄悄改成马上发 / 直接发，要用户自己分开排
         names = "、".join(f"{platforms.of(a).name} · {a['nickname']}" for a in others)
         raise HTTPException(400, f"{names} 不支持{'只存草稿' if p.as_draft else '定时'}：请去掉这个选项，或先取消选中这些账号")
 
@@ -1137,6 +1376,8 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
         if p.use_sidecar:
             sc = sidecars.get(it.asset_id) or sidecars.setdefault(it.asset_id, assetmeta.find_sidecar(asset["path"]))
             notes += sc.notes
+        plat = platforms.of(acc)
+        own = p.plat_opts.get(plat.code)
         ov = p.overrides.get(it.account_id)
         ov_descr = ov.descr.strip() if ov else ""
         if ov_descr:
@@ -1145,24 +1386,28 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
                 notes.append(f"同名文本 {Path(sc.descr_file).name} 被该账号的单独描述覆盖")
         elif sc is not None and sc.descr is not None:
             base, src = sc.descr, f"同名文本 {Path(sc.descr_file).name}"
+        elif own and own.descr is not None:
+            base, src = own.descr, f"{plat.name}的版本"
         else:
             base = variants[picks[i]]
             src = f"第 {picks[i] + 1}/{len(variants)} 条描述" if len(variants) > 1 else "表单描述"
             if sc is not None and not sc.descr_file:
                 notes.append("没找到同名文本，用了" + src)
-        base_topics = ov.topics.strip() if ov and ov.topics.strip() else p.topics
+        base_topics = ov.topics.strip() if ov and ov.topics.strip() else own.topics if own and own.topics is not None else p.topics
         descr, topics = dispatch.render_descr(base, title), base_topics
         if p.topics_from_descr:
             descr, extra = assetmeta.extract_topics(descr)
             topics = assetmeta.merge_topics(base_topics, extra)
-        plat = platforms.of(acc)
         post_title = ""
         if plat.code != platforms.SPH:
-            c = copytext.adapt(plat, dispatch.render_descr(p.title, title).strip() or title, descr, topics)
+            head = dispatch.render_descr(own.title if own and own.title is not None else p.title, title).strip() or title
+            if not plat.title_max and src == f"{plat.name}的版本" and descr.strip():
+                head = descr.strip().split("\n")[0]   # 用户看过的版本里第一行就是标题，不再另加
+            c = copytext.adapt(plat, head, descr, topics)
             if c["errors"]:
                 raise HTTPException(400, f"{plat.name} · {acc['nickname']} · {title}：{'；'.join(c['errors'])}")
             post_title, descr, topics = c["title"], c["descr"], " ".join("#" + t for t in c["tags"])
-            notes += c["notes"]
+            notes += [n for n in c["notes"] if not n.startswith("有绝对化用词")]   # 「发布前检查」里会说
             ignored = [n for n, v in (("短标题", p.short_title), ("合集", p.collection), ("活动", p.activity),
                                       ("位置", p.location.strip()), ("声明原创", p.original),
                                       ("首条评论", p.comment.strip() or (ov and ov.comment.strip()))) if v]
@@ -1170,7 +1415,7 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
                 notes.append(f"{plat.name}不支持，会忽略：" + "、".join(ignored))
         elif len(descr) > DESCR_MAX:
             raise HTTPException(400, f"{acc['nickname']} · {title}：描述 {len(descr)} 字，超过视频号 {DESCR_MAX} 字上限（来源：{src}）")
-        short = dispatch.render_descr(p.short_title, title) if plat.code == platforms.SPH else ""
+        short = dispatch.render_descr(own.title if own and own.title is not None else p.short_title, title) if plat.code == platforms.SPH else ""
         bad = postfields.check_short_title(short)
         if bad:
             raise HTTPException(400, f"{title}：{bad}" if dispatch.TITLE_TOKEN in p.short_title else bad)
@@ -1179,7 +1424,7 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
         elif p.cover:
             cover, cover_src = p.cover, f"通用封面 {Path(p.cover).name}"
         elif asset["cover"]:
-            cover, cover_src = asset["cover"], "素材自带封面"
+            cover, cover_src = _cover_for(asset["cover"], plat), "素材库里的封面"
         else:
             cover, cover_src = "", "平台默认首帧"
         if sc is not None and sc.cover_file and not cover_src.startswith("同名"):
@@ -1194,9 +1439,11 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
                 raise HTTPException(400, f"{acc['nickname']} · {title}：{bad}")
         when = dispatch.stagger(start, it.round, gaps[2])
         if when is not None:
-            if schedule.check(when, min_lead=0):  # 起点已校验过，顺延后只可能「太远」
+            if not it.round and (bad := schedule.check_for(plat, when)):   # 每个平台收的范围不一样
+                raise HTTPException(400, f"{plat.name} · {acc['nickname']}：{bad}")
+            if schedule.check_for(plat, when):  # 起点已校验过，顺延后只可能「太远」
                 raise HTTPException(400, f"{acc['nickname']} 的第 {it.round + 1} 条按同号间隔顺延到 {schedule.fmt(when)}，"
-                                    f"超出视频号 {schedule.MAX_DAYS} 天上限：请减少素材、调小同号间隔或提前起点")
+                                    f"超出{plat.name} {plat.sched[1]} 天上限：请减少素材、调小同号间隔或提前起点")
             if cmt:
                 notes.append("定时作品到点后才发出，评论要到时在任务记录里点「补发评论」")
         key = publisher.idem_key(it.account_id, asset["sha256"] or "", draft=p.as_draft)
@@ -1217,6 +1464,10 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
         })
     # 要用户自己点最后一下的（小红书）排到最后，不挡住能自动发的
     rows.sort(key=lambda r: r["platform"] != platforms.SPH and not r["one_click"])
+    for r in rows:
+        r["checks"] = precheck.check(r, assets[r["asset_id"]]["path"], accounts[r["account_id"]])
+        if r["platform"] not in dict.fromkeys(c for c, x in platforms.PLATFORMS.items() if "ai" in x.supports):
+            r["checks"] = [{**c, "text": "请在平台页面里自己选"} if c["name"] == "AI 声明" else c for c in r["checks"]]
     return rows, gaps
 
 
@@ -1303,7 +1554,7 @@ async def retry(tid: int) -> dict:
         raise HTTPException(409, f"没有重试：同一个账号同一个视频{old['why']}，再发就重复了")
     db.reset_for_retry(tid)
     db.log(tid, f"手动重试（上次失败原因：{t['error'] or '无'}）")
-    return {"ok": True}
+    return {"ok": True, "worker": await _go_on()}
 
 
 class ActIn(BaseModel):
@@ -1339,7 +1590,8 @@ async def tasks_bulk(b: BulkIn) -> dict:
         r = db.bulk_task_action(b.action, [i for i in b.ids if i not in seen], running=set(publisher.RUNNING))
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return {"done": stopped + r["done"], "skipped": no + r["skipped"], "stopping": stopped}
+    on = await _go_on() if b.action in ("resume", "resend") and r["done"] else _worker_on()
+    return {"done": stopped + r["done"], "skipped": no + r["skipped"], "stopping": stopped, "worker": on}
 
 
 @app.get("/api/tasks/{tid}/logs")
@@ -1350,10 +1602,25 @@ async def task_logs(tid: int) -> dict:
 # ---------------- 队列开关 ----------------
 @app.post("/api/worker/start")
 async def worker_start() -> dict:
+    """没有要发的就不开；都做完会自己停（publisher.worker_loop）。"""
+    if not db.pending_tasks():
+        return {"worker": _worker_on(), "hint": "" if _worker_on() else "没有要发的"}
+    await _start_worker()
+    return {"worker": True, "hint": ""}
+
+
+async def _start_worker() -> None:
     global _worker
-    if _worker is None or _worker.done():
-        _worker = asyncio.create_task(publisher.worker_loop())
-    return {"worker": True}
+    if not _worker_on():
+        _worker = asyncio.create_task(publisher.worker_loop())   # 先登记再让路，免得等的时候又开一次、或又开始自动同步
+        await _yield_auto()
+
+
+async def _go_on() -> bool:
+    """用户点了重试 / 继续 / 重发：队列是「做完自动停」的就接着开；用户自己停的、还没开过的不动。返回队列开没开着。"""
+    if _worker is not None and _worker.done() and not _worker.cancelled() and db.pending_tasks():
+        await _start_worker()
+    return _worker_on()
 
 
 @app.post("/api/worker/stop")

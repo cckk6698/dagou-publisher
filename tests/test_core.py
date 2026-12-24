@@ -396,14 +396,11 @@ def test_worker_loop_respects_gaps(tmpdb, monkeypatch):
     async def fake_sleep(sec):
         sleeps.append(sec)
         clock["t"] += sec
-        if not db.pending_tasks():
-            raise asyncio.CancelledError
 
     monkeypatch.setattr(publisher, "run_task", fake_run)
     monkeypatch.setattr(publisher.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(publisher.time, "time", lambda: clock["t"])
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(publisher.worker_loop(poll_sec=5, max_idle_wait=30))
+    asyncio.run(publisher.worker_loop(poll_sec=5, max_idle_wait=30))   # 都做完自己结束，不用取消
 
     assert [acc for _, acc, _ in ran] == [tmpdb["aid"], a2, tmpdb["aid"], a2]
     # 同一账号两次进入发表至少隔 300 秒；任意两条之间至少有 30 秒账号间隔
@@ -1055,10 +1052,10 @@ def test_save_works_upsert_gone_and_query(tmpdb):
     rows = [works.parse_item(_post(f"o{i}", created=1795608049 + i * 60, views=v, descr=d))
             for i, (v, d) in enumerate([(10, "春天 #旅行"), (50, "夜景"), (5, "美食")])]
     r = db.save_works(aid, rows, total=3, complete=True)
-    assert r == {"fetched": 3, "new": 3, "gone": 0}
+    assert r == {"fetched": 3, "new": 3, "gone": 0, "bad": []}
     # 第二次：o1 播放涨了，o2 不在了（完整同步 → 标已没有）
     rows2 = [dict(rows[0]), dict(rows[1], views=80)]
-    assert db.save_works(aid, rows2, total=2, complete=True) == {"fetched": 2, "new": 0, "gone": 1}
+    assert db.save_works(aid, rows2, total=2, complete=True) == {"fetched": 2, "new": 0, "gone": 1, "bad": []}
     got = {w["object_id"]: w for w in db.list_works(aid, include_gone=True)}
     assert got["o1"]["views"] == 80 and got["o2"]["gone"] == 1 and got["o0"]["gone"] == 0
     # 只同步到一部分：不能据此标删除
@@ -1287,7 +1284,7 @@ def test_sync_all_sequential_and_skips(tmpdb, monkeypatch):
         db.set_account_state(a, login_state="ok")
     order = []
 
-    async def fake_sync(acc, report=None):
+    async def fake_sync(acc, report=None, **kw):
         order.append(acc["id"])
         assert not any(server._works_running(i) for i in (a1, a2) if i != acc["id"])  # 一次只开一个
         if acc["id"] == a2:
@@ -1334,7 +1331,7 @@ def test_sync_all_stop(tmpdb, monkeypatch):
     aid = tmpdb["aid"]
     db.set_account_state(aid, login_state="ok")
 
-    async def slow(acc, report=None):
+    async def slow(acc, report=None, **kw):
         await asyncio.sleep(30)
 
     monkeypatch.setattr(works, "sync_account", slow)
@@ -1365,7 +1362,7 @@ def test_settings_validate_and_apply(tmpdb, keepcfg):
     from app import settings
 
     s = settings.get_all()
-    assert s["min_gap"] == config.MIN_GAP_SEC and s["monitor_on"] is False and s["webhooks"] == []
+    assert s["min_gap"] == config.MIN_GAP_SEC and s["monitor_on"] is True and s["webhooks"] == []
     # 越界 / 非数字 / 上下限颠倒 / 未知键：一项都不存
     errs = settings.save({"monitor_min": 5, "fresh_min": "abc", "min_gap": 200, "max_gap": 100, "eval": 1, "hot_rate": 50})
     assert len(errs) == 4 and any("监控间隔下限" in e for e in errs) and any("不能大于" in e for e in errs)
@@ -1603,7 +1600,7 @@ def test_monitor_tick_skips_and_runs(tmpdb, monkeypatch):
         db.set_account_state(a, login_state="ok")
     calls = []
 
-    async def fake_sync(acc, report=None):
+    async def fake_sync(acc, report=None, **kw):
         calls.append(acc["id"])
         if acc["id"] == a2:
             db.set_account_state(a2, login_state="expired")  # 同步时发现掉线
@@ -1628,7 +1625,7 @@ def test_monitor_tick_skips_and_runs(tmpdb, monkeypatch):
         assert asyncio.run(server._monitor_tick(s, sleep=nosleep)) == a1
         assert asyncio.run(server._monitor_tick(s, sleep=nosleep)) is None  # 都刚刷过，没到点
         st = asyncio.run(server.monitor_status())
-        assert st["on"] is False  # 状态接口读的是存的设置（这里没存）
+        assert st["on"] is True  # 默认就开着
         assert {r["id"]: r["next_in_min"] for r in st["accounts"]}[a2] is None  # 掉线的不排下一次
     finally:
         publisher.MANUAL_OPEN.discard(a1)

@@ -335,7 +335,7 @@ async def ensure_login(
     async with account_context(account, headless=False) as ctx:
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         try:
-            await page.goto(plat.home_url, wait_until="domcontentloaded")
+            await page.goto(plat.login_url if plat.login_url and account["login_state"] != "ok" else plat.home_url, wait_until="domcontentloaded")
         except Exception as e:  # noqa: BLE001
             raise LoginAborted(f"打不开{'视频号助手' if sph else plat.name}（网络或页面错误）：{type(e).__name__}") from e
         await page.wait_for_timeout(2000)

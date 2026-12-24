@@ -98,6 +98,7 @@
         <button class="sub" data-sub="run">◉ 正在发布</button>
         <button class="sub" data-sub="assets">▣ 素材库</button>
         <button class="sub" data-sub="tasks">☰ 任务记录</button>
+        <button class="sub" data-sub="calendar">▤ 发布日历</button>
         <button class="sub" data-sub="drafts">✉ 本地草稿箱</button>
         <button class="sub" data-sub="taskstats">▥ 任务统计</button>
       </aside>
@@ -150,7 +151,7 @@
           </div>
           <div class="card">
             <div class="card-title">发布内容</div>
-            <label class="field"><span>标题 <i class="hint">抖音、快手、小红书用；视频号用下面的短标题</i></span>
+            <label class="field"><span>标题 <i class="hint">除视频号外都用；视频号用下面的短标题</i></span>
               <input id="title" placeholder="可留空 = 用素材标题；可写 {标题}。抖音 30 字、小红书 20 字，超出会缩短；快手放在描述第一行" />
             </label>
             <label class="field"><span>描述</span>
@@ -173,13 +174,18 @@
               <div class="coverline"><button type="button" class="plus sm" data-drop="cover" data-pick="cover"><i>＋</i><b>把图片拖到这里</b><span>或点一下选图片，jpg / png</span></button>
                 <div class="hint" id="coverInfo"></div><input type="hidden" id="cover" /></div>
             </div>
+            <div class="field"><span>什么时候发（北京时间）<i class="hint" id="bjNow"></i></span>
+              <div class="schedline"><input id="publishAt" title="到点由平台自己发出，电脑可以关" placeholder="空着 = 马上发；定时写成 2026-11-27 20:00" />
+                <input type="datetime-local" id="publishPick" title="点这里选日期和时间" /></div>
+              <div class="hint" id="schedRange"></div><div class="acc-pick" id="schedTips"></div></div>
+            <div class="verbox"><div class="row"><b>各平台的文案</b><span class="spacer"></span><button type="button" class="btn ghost sm" id="btnVerClear" hidden>不用了，都用上面的</button><button type="button" class="btn sm" id="btnAdapt">按平台改好，给我看看</button></div>
+              <div class="hint" id="verHint"></div><div class="ver-list" id="verList"></div></div>
             <details class="optbox" id="optBox"><summary><b>发布选项</b><span class="hint" id="optSum"></span></summary>
               <div class="hint" id="optNone">先在上面选账号，这里会列出对应平台的选项。</div>
               <div class="optgrp" id="optSph"><div class="gt"><img class="pi" src="/static/platforms/sph.svg" alt="" />视频号</div>
                 <div class="row">
                   <label class="field"><span>短标题 <i class="hint" id="shortTitleHint"></i></span>
                     <input id="shortTitle" maxlength="32" placeholder="可留空；6~16 字，可写 {标题}；符号只能用书名号、引号、冒号、加号、问号、%、℃" /></label>
-                  <label class="field"><span>定时（北京时间）<i class="hint" id="bjNow"></i></span><input id="publishAt" title="由视频号平台到点发出，本机可关机" placeholder="留空=立即；如 2026-11-27 20:00（10 分钟后 ~ 30 天内）" /></label>
                 </div>
                 <div class="row">
                   <label class="field"><span>合集</span><input id="collection" placeholder="可留空；填已有合集的名字（不会新建）" /></label>
@@ -204,6 +210,12 @@
                 <label class="check"><input type="checkbox" data-po="ai" /> 含 AI 生成内容（帮你勾上平台的 AI 声明）</label>
                 <label class="check"><input type="checkbox" data-po="fit" checked /> 适配竖屏画面（横的视频补虚化边，不裁切；合适的不动）</label>
               </div>
+              <div class="optgrp" data-optp="bilibili"><div class="gt"><img class="pi" src="/static/platforms/bilibili.svg" alt="" />B 站</div>
+                <label class="check"><input type="checkbox" data-po="ai" /> 含 AI 生成内容（帮你在「创作声明」里选上）</label>
+                <p class="hint">分区平台会自己猜，填好后停下，由你点发布</p></div>
+              <div class="optgrp" data-optp="weibo"><div class="gt"><img class="pi" src="/static/platforms/weibo.svg" alt="" />微博</div>
+                <label class="check"><input type="checkbox" data-po="ai" /> 含 AI 生成内容（帮你在「内容声明」里选上）</label>
+                <p class="hint">「类型」和「分类」要你在微博页面里选，填好后停下，由你点发布</p></div>
             </details>
             <div class="row end">
               <span class="hint" id="publishHint"></span>
@@ -216,7 +228,7 @@
           <div class="card" id="planCard" hidden>
             <div class="card-title">发布计划 <span class="hint" id="planSummary"></span></div>
             <table class="table">
-              <thead><tr><th>顺序</th><th>账号</th><th>素材</th><th>怎么发</th><th>描述</th><th>话题 / 短标题 / 封面</th></tr></thead>
+              <thead><tr><th>顺序</th><th>账号</th><th>素材</th><th>怎么发</th><th>发布前检查</th><th>描述</th><th>话题 / 短标题 / 封面</th></tr></thead>
               <tbody id="planBody"></tbody>
             </table>
             <div class="row end">
@@ -235,6 +247,17 @@
             <button type="button" class="plus wide" data-drop="library" data-pick="library"><i>＋</i><b>把视频或文件夹拖到这里</b><span>自动识别在哪个文件夹。点一下也可以选文件</span></button>
             <div class="hint">只记住文件在哪，不复制；发布完成前不要移动、改名或删除原文件。</div>
             <div id="assetGrid"></div>
+          </div>
+        </div>
+
+        <!-- 发布日历 -->
+        <div class="subpage" id="sub-publish-calendar">
+          <div class="card">
+            <div class="card-title">发布日历 <span class="hint" id="calRange"></span><span class="spacer"></span>
+              <button class="btn ghost sm" id="calPrev">← 上一周</button><button class="btn ghost sm" id="calNow">回到本周</button><button class="btn ghost sm" id="calNext">下一周 →</button></div>
+            <div class="hint cal-legend"><span class="cal-i done">已发</span><span class="cal-i scheduled">平台定时</span><span class="cal-i queued">软件里排着</span>点空格里的「＋」给那天排一条。平台上手动发的，同步过作品也会显示。</div>
+            <div class="hint" id="calFree"></div>
+            <div class="cal-wrap"><table class="cal"><thead id="calHead"></thead><tbody id="calBody"></tbody></table></div>
           </div>
         </div>
 
@@ -309,6 +332,8 @@
     <section class="module" id="mod-works">
       <aside class="subnav" data-mod="works">
         <button class="sub active" data-sub="list">▶ 作品列表</button>
+        <button class="sub" data-sub="comments">✎ 评论<span class="nav-badge" id="cmBadge" hidden></span></button>
+        <button class="sub" data-sub="compare">⇄ 跨平台对比</button>
         <div class="glist" data-glist></div>
       </aside>
       <div class="page">
@@ -317,7 +342,7 @@
             <div class="card-title">作品列表
               <span class="spacer"></span>
               <button class="btn ghost sm" id="btnSyncAllStop" hidden>停止</button>
-              <button class="btn primary sm" id="btnWorksSync">同步作品</button>
+              <button class="btn primary sm" id="btnWorksSync">马上同步</button>
             </div>
             <div class="platbar" data-platbar></div>
             <div class="acards" id="wkAccounts"></div>
@@ -326,7 +351,7 @@
               <input id="wkSearch" placeholder="搜索描述 / 短标题" />
               <select id="wkState">
                 <option value="">全部状态</option><option value="published">已发表</option><option value="scheduled">定时中</option>
-                <option value="disabled">受限</option><option value="gone">平台上已没有</option>
+                <option value="disabled">受限</option><option value="hidden">私密（抖音）</option><option value="gone">平台上已没有</option>
               </select>
               <select id="wkSort">
                 <option value="time">按发表时间</option><option value="views">按播放</option><option value="likes">按点赞</option>
@@ -340,13 +365,26 @@
             </table>
           </div>
         </div>
+        <div class="subpage" id="sub-works-comments">
+          <div class="card">
+            <div class="card-title">评论 <span class="spacer"></span><label class="chk"><input type="checkbox" id="cmUnread" /> 只看没看过的</label>
+              <button class="btn ghost sm" id="btnCmSeen">全部标为看过</button><button class="btn primary sm" id="btnCmSync">马上读一次</button></div>
+            <div class="platbar" data-platbar></div>
+            <div class="hint" id="cmHint"></div>
+            <div id="cmList"></div>
+          </div>
+        </div>
+        <div class="subpage" id="sub-works-compare">
+          <div class="card"><div class="card-title">跨平台对比</div><div class="hint">同一条视频在各平台的数据放在一起看。软件发的按同一个视频文件认；手动发的按时长和文案认，对不准的不放在一起。各平台算播放的方法不一样，只能大概比。</div></div>
+          <div id="cpList"></div>
+        </div>
       </div>
     </section>
 
-    <!-- T15：数据监控。流速 = 两次作品同步之间的播放增量折算到每小时；定时刷新在「设置 → 通知」里打开 -->
+    <!-- T15：数据监控。涨势 = 两次作品同步之间播放、点赞、评论、转发各涨了多少；自动同步在「设置 → 通知」里打开 -->
     <section class="module" id="mod-monitor">
       <aside class="subnav" data-mod="monitor">
-        <button class="sub active" data-sub="flow">↗ 播放流速</button>
+        <button class="sub active" data-sub="flow">↗ 作品涨势</button>
         <button class="sub" data-sub="accmon">◎ 账号监控</button>
         <button class="sub" data-sub="events">🔔 提醒记录</button>
         <div class="glist" data-glist></div>
@@ -355,25 +393,26 @@
         <div class="card" id="mnBanner"></div>
         <div class="subpage active" id="sub-monitor-flow">
           <div class="card">
-            <div class="card-title">播放流速
+            <div class="card-title">作品涨势
               <span class="spacer"></span>
               <select id="mnSort">
-                <option value="rate">按流速</option><option value="gain">按增量</option><option value="views">按播放</option><option value="time">按发表时间</option>
+                <option value="time">按发表时间</option><option value="rate">播放涨得最快</option><option value="likes">点赞涨得最多</option><option value="comments">评论涨得最多</option><option value="views">按播放</option>
               </select>
               <button class="btn ghost sm" id="btnMnRefresh">刷新</button>
             </div>
             <div class="platbar" data-platbar></div>
             <div class="acards" id="mnAccounts"></div>
-            <div class="hint">流速 = 最近两次同步之间播放涨了多少，折算成每小时。只同步过一次的作品还算不出来（显示「—」）；两次同步隔不到 5 分钟也不算。</div>
+            <div class="stat-grid mini" id="mnTiles"></div>
+            <div class="hint">粗的数字是现在的总数，下面是比上一次同步涨了多少、折算成每小时多少。同步过两次、中间隔 5 分钟以上才比得出来。抖音的私密作品不显示。</div>
             <table class="table">
-              <thead><tr><th>账号</th><th>描述</th><th>发表时间（北京）</th><th>播放</th><th>最近增量</th><th>流速（/小时）</th><th>采样</th><th>最近采样</th></tr></thead>
+              <thead><tr><th>账号</th><th>描述</th><th>发表时间（北京）</th><th>播放</th><th>点赞</th><th>评论</th><th>转发</th><th>最近同步</th></tr></thead>
               <tbody id="mnFlowBody"></tbody>
             </table>
           </div>
         </div>
         <div class="subpage" id="sub-monitor-accmon">
           <div class="card">
-            <div class="card-title">账号监控 <span class="hint">开着定时刷新时，到点的账号逐个在后台最小化打开读作品列表；同一时间只开一个</span>
+            <div class="card-title">账号监控 <span class="hint">到点的账号逐个在后台最小化打开读作品列表；同一时间只开一个</span>
               <span class="spacer"></span><button class="btn ghost sm" id="btnAmRefresh">刷新</button>
             </div>
             <div class="platbar" data-platbar></div>
@@ -422,6 +461,10 @@
           <div class="chart" id="dsChart"></div>
           <div class="hint warn" id="dsChartNote"></div>
           <details class="ds-table"><summary>按天看数字</summary><div id="dsDayTable"></div></details>
+        </div>
+        <div class="card" id="btCard">
+          <div class="card-title">什么时候发最好 <span class="hint">按你自己的作品算，每两小时一段</span></div>
+          <div id="btBody"></div>
         </div>
         <div class="card">
           <div class="card-title">账号数据 <span class="hint">括号里是和该账号上一次快照相比的变化</span></div>
@@ -489,7 +532,7 @@
             <div class="about">
               <img class="about-icon" src="/static/dog.png" alt="" />
               <div class="about-name">大o狗分发版</div>
-              <div class="hint">视频号、抖音、快手、小红书发布</div>
+              <div class="hint">视频号、抖音、快手、小红书、B 站、微博发布</div>
               <div class="about-ver">版本：<b id="homeVersion">-</b></div>
               <div class="hint" id="homeChrome"></div>
               <div class="hint" id="homeBjNow"></div>
@@ -500,7 +543,7 @@
           <div class="card">
             <div class="card-title">国内平台直接走网线</div>
             <label class="chk"><input type="checkbox" id="setDirect" /> 开启（推荐）</label>
-            <div class="hint">开着 v2rayN 一类代理软件时，它一卡，视频就传不上去。开启后，大o狗打开四个平台的页面时直接用这台电脑的网线或 Wi-Fi，不经过代理软件，也不改它的任何设置。走不通会自动换回原来的走法。给账号单独选了代理的，还是走那个代理。下次打开平台页面时生效。</div>
+            <div class="hint">开着 v2rayN 一类代理软件时，它一卡，视频就传不上去。开启后，大o狗打开平台页面时直接用这台电脑的网线或 Wi-Fi，不经过代理软件，也不改它的任何设置。走不通会自动换回原来的走法。给账号单独选了代理的，还是走那个代理。下次打开平台页面时生效。</div>
           </div>
           <div class="card">
             <div class="card-title">代理 <span class="hint">可选。让某个账号固定走另一条网络，大多数人不用填</span></div>
@@ -525,10 +568,10 @@
         </div>
         <div class="subpage" id="sub-settings-notify">
           <div class="card">
-            <div class="card-title">定时刷新作品数据</div>
-            <div class="hint">打开后，已登录的视频号到点就在后台最小化打开视频号助手读一次作品列表（只读；抖音、快手、小红书只在你点「同步作品」时读，免得开得太勤），播放流速和提醒规则靠它。队列发布时自动让路，同一时间只开一个浏览器。</div>
+            <div class="card-title">自动同步作品数据</div>
+            <div class="hint">软件开着时，已登录的账号到点就在后台最小化打开平台的作品管理页读一次（只读，不改平台上的东西）。发视频时不同步，你扫码、看后台时它会让开，同一时间只开一个。抖音、快手、小红书开得稀一些：最快一小时一次，有新作品时半小时一次，填得更密也不会更勤。用软件发完一条，约 3 分钟后会读一次。</div>
             <table class="table">
-              <tr><td>定时刷新</td><td><label class="chk"><input type="checkbox" id="setMonitorOn" /> 开启</label></td></tr>
+              <tr><td>自动同步</td><td><label class="chk"><input type="checkbox" id="setMonitorOn" /> 开启</label></td></tr>
               <tr><td>每个账号（分钟）</td><td><input type="number" class="num" id="setMonMin" /> ~ <input type="number" class="num" id="setMonMax" /> <span class="hint">最少 30 分钟</span></td></tr>
               <tr><td>新作品</td><td>发表后 <input type="number" class="num" id="setFreshHours" /> 小时内，每 <input type="number" class="num" id="setFreshMin" /> ~ <input type="number" class="num" id="setFreshMax" /> 分钟
                 <span class="hint">最少 10 分钟；小时填 0 = 不加密</span></td></tr>
@@ -540,11 +583,22 @@
               <tr><td>等你处理</td><td><label class="chk"><input type="checkbox" id="setNotifyNeed" /> 提醒</label> <span class="hint">内容填好等你点发布、平台要求安全验证时</span></td></tr>
               <tr><td>账号掉线</td><td><label class="chk"><input type="checkbox" id="setNotifyOffline" /> 提醒</label> <span class="hint">登录失效、需要重新扫码时</span></td></tr>
               <tr><td>发布失败</td><td><label class="chk"><input type="checkbox" id="setNotifyFailed" /> 提醒</label> <span class="hint">任务进入「失败」时（演练不算）</span></td></tr>
+              <tr><td>审核和限流</td><td><label class="chk"><input type="checkbox" id="setNotifyReview" /> 提醒</label> <span class="hint">作品没通过审核、被限流，或发出一小时后在平台上找不到时</span></td></tr>
+              <tr><td>新评论</td><td><label class="chk"><input type="checkbox" id="setNotifyComment" /> 提醒</label> <label class="chk"><input type="checkbox" id="setCommentsOn" /> 同步作品时顺便读评论</label></td></tr>
               <tr><td>数据规则</td><td><label class="chk"><input type="checkbox" id="setNotifyRules" /> 提醒</label></td></tr>
-              <tr><td>播放上涨</td><td>流速 ≥ <input type="number" class="num" id="setHotRate" /> 次 / 小时 <span class="hint">0 = 不提醒；同一作品一天最多一次</span></td></tr>
+              <tr><td>播放上涨</td><td>每小时涨 ≥ <input type="number" class="num" id="setHotRate" /> 次 / 小时 <span class="hint">0 = 不提醒；同一作品一天最多一次</span></td></tr>
+              <tr><td>点赞增加</td><td>比上次同步多了 ≥ <input type="number" class="num" id="setHotLikes" /> 个 <span class="hint">0 = 不提醒</span></td></tr>
+              <tr><td>评论增加</td><td>比上次同步多了 ≥ <input type="number" class="num" id="setHotComments" /> 条 <span class="hint">0 = 不提醒；填 1 就是有新评论就提醒</span></td></tr>
               <tr><td>播放偏低</td><td>发表 <input type="number" class="num" id="setColdHours" /> 小时后播放 &lt; <input type="number" class="num" id="setColdViews" />
                 <span class="hint">0 = 不提醒；同一作品只提醒一次</span></td></tr>
             </table>
+          </div>
+          <div class="card">
+            <div class="card-title">每日日报</div>
+            <table class="table">
+              <tr><td>日报</td><td><label class="chk"><input type="checkbox" id="setDailyOn" /> 每天</label> <input type="time" class="num" id="setDailyAt" /> <span class="hint">北京时间</span> <button class="btn ghost sm" id="btnDailyPreview">看看今天的</button></td></tr>
+            </table>
+            <div class="hint">发出几条、各账号的播放点赞评论和粉丝变化、审核没过的、还没看的评论、明天哪些账号空着。发到下面打开的渠道和「机器人」里打开的机器人。到点时软件没开着，当天晚些打开会补发。</div>
           </div>
           <div class="card">
             <div class="card-title">怎么提醒</div>
@@ -582,8 +636,8 @@
         <div class="platform" data-platform="douyin"><img class="pi" src="/static/platforms/douyin.png" alt="" />抖音</div>
         <div class="platform" data-platform="kuaishou"><img class="pi" src="/static/platforms/kuaishou.png" alt="" />快手</div>
         <div class="platform" data-platform="xiaohongshu"><img class="pi" src="/static/platforms/xiaohongshu.png" alt="" />小红书</div>
-        <div class="platform dis">哔哩哔哩</div>
-        <div class="platform dis">公众号</div>
+        <div class="platform" data-platform="bilibili"><img class="pi" src="/static/platforms/bilibili.svg" alt="" />B 站</div>
+        <div class="platform" data-platform="weibo"><img class="pi" src="/static/platforms/weibo.svg" alt="" />微博</div>
       </div>
       <div class="sec-title">名称和分组</div>
       <input id="accName" maxlength="40" placeholder="账号名称，如：A号；以后可以右键改" />
@@ -615,6 +669,26 @@
     <div class="modal-foot"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="botSave">保存</button></div>
   </div>
 </div>
+<!-- 封面制作 -->
+<div class="modal" id="modalCover">
+  <div class="modal-box wide">
+    <div class="modal-head"><span>做封面：<span id="cvName"></span></span><button class="x" data-cover-close>×</button></div>
+    <div class="modal-body cv">
+      <div class="cv-l">
+        <video id="cvVideo" muted playsinline preload="auto"></video>
+        <div class="row"><input type="range" id="cvBar" min="0" max="1" step="0.1" value="0" /><span class="hint" id="cvTime"></span></div>
+        <div class="hint">拖动选一帧。</div><label class="btn ghost sm">用一张图片<input type="file" id="cvImage" accept="image/*" hidden /></label>
+        <label class="field"><span>封面上的字 <i class="hint">可以换行，空着就只要画面</i></span><textarea id="cvTitle" rows="2" maxlength="40"></textarea></label>
+        <div class="row"><label class="field"><span>样式</span><select id="cvStyle"></select></label>
+          <label class="field"><span>位置</span><select id="cvPos"><option value="bottom">下面</option><option value="mid">中间</option><option value="top">上面</option></select></label>
+          <label class="field"><span>字号</span><input type="range" id="cvSize" min="0.6" max="1.6" step="0.1" value="1" /></label></div>
+        <div class="err" id="cvErr"></div>
+      </div>
+      <div class="cv-r" id="cvPreview"></div>
+    </div>
+    <div class="modal-foot"><button class="btn ghost" data-cover-close>取消</button><button class="btn primary" id="cvSave">保存，三种尺寸一起出</button></div>
+  </div>
+</div>
 <!-- 通用输入 / 确认弹窗 -->
 <div class="modal" id="modalAsk">
   <div class="modal-box small">
@@ -635,5 +709,6 @@
 
 <script src="/static/help.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/more.js"></script>
 </body>
 </html>

@@ -29,13 +29,16 @@ def defaults() -> dict:
         # 运行参数（默认 = 当前 config，不改默认值）
         "min_gap": config.MIN_GAP_SEC, "max_gap": config.MAX_GAP_SEC,
         "keepalive_hours": config.KEEPALIVE_HOURS, "login_ttl_hours": config.LOGIN_TTL_HOURS,
-        # 数据监控：默认关（会定期打开账号页面，要用户自己打开）
-        "monitor_on": False, "monitor_min": 30, "monitor_max": 60,
+        # 自动同步作品：0.22.0 起默认开（用户要的：不用记着点同步）
+        "monitor_on": True, "monitor_min": 30, "monitor_max": 60,
         "fresh_hours": 2, "fresh_min": 10, "fresh_max": 15,
         # 规则：0 = 不提醒
-        "hot_rate": 0, "cold_hours": 2, "cold_views": 0,
+        "hot_rate": 0, "hot_likes": 0, "hot_comments": 0, "cold_hours": 2, "cold_views": 0,
         # 通知
         "notify_need_you": True, "notify_offline": True, "notify_task_failed": True, "notify_rules": True,
+        "notify_review": True, "notify_comment": True,
+        "comments_on": True,          # 同步作品时顺便读评论数变了的作品
+        "daily_on": True, "daily_at": "21:00",   # 每日日报，北京时间
         "direct_net": True,     # 平台页面直接走网线，不经过代理软件，见 direct.py
         "toast_on": True, "sound_on": True, "webhooks": [],
     }
@@ -45,12 +48,12 @@ def defaults() -> dict:
 RANGES = {
     "min_gap": (30, 3600), "max_gap": (30, 7200), "keepalive_hours": (0, 48), "login_ttl_hours": (1, 240),
     "monitor_min": (30, 720), "monitor_max": (30, 1440), "fresh_hours": (0, 24), "fresh_min": (10, 120), "fresh_max": (10, 240),
-    "hot_rate": (0, 10_000_000), "cold_hours": (1, 72), "cold_views": (0, 10_000_000),
+    "hot_rate": (0, 10_000_000), "hot_likes": (0, 10_000_000), "hot_comments": (0, 10_000_000), "cold_hours": (1, 72), "cold_views": (0, 10_000_000),
 }
-BOOLS = ("monitor_on", "notify_need_you", "notify_offline", "notify_task_failed", "notify_rules", "toast_on", "sound_on", "direct_net")
+BOOLS = ("monitor_on", "notify_need_you", "notify_offline", "notify_task_failed", "notify_rules", "toast_on", "sound_on", "direct_net", "notify_review", "notify_comment", "comments_on", "daily_on")
 NAMES = {"min_gap": "账号间隔下限", "max_gap": "账号间隔上限", "keepalive_hours": "保鲜间隔", "login_ttl_hours": "登录时效提醒",
          "monitor_min": "监控间隔下限", "monitor_max": "监控间隔上限", "fresh_hours": "新作品时长", "fresh_min": "新作品间隔下限",
-         "fresh_max": "新作品间隔上限", "hot_rate": "流速提醒阈值", "cold_hours": "低播放检查时间", "cold_views": "低播放阈值"}
+         "fresh_max": "新作品间隔上限", "hot_rate": "播放提醒阈值", "hot_likes": "点赞提醒阈值", "hot_comments": "评论提醒阈值", "cold_hours": "低播放检查时间", "cold_views": "低播放阈值"}
 
 
 def get_all() -> dict:
@@ -142,6 +145,11 @@ def validate(changes: dict) -> tuple[dict, list[str]]:
             errs.append(f"未知设置项 {k}")
         elif k in BOOLS:
             out[k] = bool(v)
+        elif k == "daily_at":
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(v)):
+                errs.append("日报时间要写成 21:00 这样")
+                continue
+            out[k] = str(v)
         elif k in RANGES:
             try:
                 n = float(v)

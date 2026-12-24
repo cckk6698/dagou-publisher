@@ -3,7 +3,10 @@
   "login_check": {
     "logged_in_text": ["发表视频", "发表动态", "内容管理", "数据概览"],
     "login_hint": ["登录视频号助手", "微信扫码", "请使用微信"],
-    "qr_css": ["iframe[src*='qrconnect']", ".login-qrcode-wrap"],
+    "qr_css": [
+      "iframe[src*='qrconnect']",
+      ".login-qrcode-wrap"
+    ],
     "_qr_note": "2026-11-25 实测：login.html 的二维码是 open.weixin.qq.com/connect/qrconnect 的 iframe，外层 .login-qrcode-wrap",
     "relogin_text": ["重新登录", "登录已过期", "登录失效", "请重新登录"]
   },
@@ -16,7 +19,11 @@
     "avatar": [".finder-info-container img.avatar", ".account-info img.avatar"],
     "works": [":not(.second-info) > .finder-info-num"],
     "fans": [".second-info .finder-info-num"],
-    "count_units": {"万": 10000, "w": 10000, "亿": 100000000}
+    "count_units": {
+      "万": 10000,
+      "w": 10000,
+      "亿": 100000000
+    }
   },
   "works": {
     "_note": "2026-11-26 T13 实测：「内容管理 → 视频」页 /platform/post/list 打开时，页面自己 POST .../post/post_list（请求体 pageSize=20, currentPage, userpageType=11 视频 / 10 图文），响应 data.list / totalCount / continueFlag。我们只监听页面自己发的这个响应，不主动调接口。定时作品有 effectiveTime（发表时间），立即发的没有。翻页：实测账号只有 3 条，没出现翻页，pager_next / 滚动加载都是未实测的后备",
@@ -35,7 +42,10 @@
     "list_api": "comment/comment_list",
     "export_key": "exportId",
     "write_btn": [".tag-wrap.primary:has-text('写评论')", "text=写评论"],
-    "input": ["textarea.create-input", "textarea[placeholder='发表评论']"],
+    "input": [
+      "textarea.create-input",
+      "textarea[placeholder='发表评论']"
+    ],
     "submit_btn": [".comment-create-wrap .tag-wrap.primary", ".comment-create-wrap >> text=评论"],
     "submit_disabled_class": "disabled",
     "create_api_exclude": ["comment_list", "update_feed_comment"],
@@ -44,20 +54,83 @@
     "max_len": 500,
     "_max_len_note": "textarea 没有 maxlength 属性，500 是保守上限，未实测平台真实上限"
   },
+  "comments": {
+    "_note": "2026-12-24 在三个真实账号的评论管理页上看的（只读，回复框打开过、没有发送）。reply 的发送结果还没有真实试过",
+    "douyin": {
+      "url": "https://creator.douyin.com/creator-micro/interactive/comment",
+      "picker": "button:has-text(\"选择作品\")",
+      "item": ".creator-unified-work",
+      "list_api": "/creator/item/list",
+      "list_path": "item_info_list",
+      "ids": ["item_id_plain", "item_id"],
+      "api": "/creator/comment/list|/comment/list/select",
+      "node_id": "div[data-comment-id=\"{id}\"]",
+      "reply_btn": "button:has-text(\"回复\")",
+      "box": "[contenteditable=true][data-placeholder^=\"回复\"]",
+      "send_btn": "button:has-text(\"发送\")",
+      "not_send": ["/list", "/read"],
+      "ok_code": 0
+    },
+    "kuaishou": {
+      "url": "https://cp.kuaishou.com/article/comment",
+      "picker": "button:has-text(\"选择视频\")",
+      "item": ".video-item",
+      "list_api": "/creator/comment/photoList",
+      "list_path": "data.photoList",
+      "ids": ["photoId"],
+      "api": "/creator/comment/commentList",
+      "node": ".comment-item",
+      "name": ".comment-content__username",
+      "text": ".comment-content__detail",
+      "reply_btn": ".comment-content__btns__btn:has-text(\"回复\")",
+      "box": ".comment-input[contenteditable]",
+      "send_btn": ".comment-btn.sure-btn",
+      "not_send": ["List", "/home"],
+      "ok_code": 1
+    },
+    "sph": {
+      "url": "https://channels.weixin.qq.com/platform/interaction/comment",
+      "item": ".feed-title",
+      "list_api": "post/post_list",
+      "list_path": "data.list",
+      "ids": ["exportId", "objectId"],
+      "api": "comment/comment_list",
+      "node": ".comment-item",
+      "name": ".comment-user-name",
+      "text": ".comment-content",
+      "reply_btn": ".comment-actions .action-item:has(.weui-icon-outlined-comment)",
+      "box": "textarea.create-input",
+      "send_btn": ".comment-create-wrap .tag-wrap.primary",
+      "not_send": ["comment_list", "update_feed_comment"],
+      "ok_code": 0
+    }
+  },
   "post": {
     "url_keyword": "/platform/post/create",
     "entry_text": ["发表视频", "发表动态"],
-    "file_input": ["input[type=file][accept*='video']", "input[type=file]"],
-    "desc_box": ["div.input-editor[contenteditable]", "div[data-placeholder='添加描述']", "div[contenteditable]"],
+    "file_input": [
+      "input[type=file][accept*='video']",
+      "input[type=file]"
+    ],
+    "desc_box": [
+      "div.input-editor[contenteditable]",
+      "div[data-placeholder='添加描述']",
+      "div[contenteditable]"
+    ],
     "_desc_note": "contenteditable，fill() 实测可用；话题在描述里输入「#词」后按空格自动成为 span.hl.topic，不用点候选",
     "topic_chip": ["span.hl.topic"],
-    "title_box": ["input[placeholder*='短标题']"],
+    "title_box": [
+      "input[placeholder*='短标题']"
+    ],
     "_cover_note": "2026-11-26 T12 实测（传了 64KB 测试视频，只换封面没发表）：转码完成后「封面预览」显示 3:4 竖版封面 img.cover-img-vertical，「编辑」按钮 .edit-btn 是悬停浮层，直接点会被图片挡住，要先悬停 .vertical-cover-wrap 或派发 click。弹窗 .edit-cover-dialog（标题「编辑封面」）：左边裁剪区（croppie），下面「从视频中选择封面」帧条 + 右侧「上传封面」= .single-cover-uploader-wrap 里的 input[type=file]（accept image/jpeg,image/jpg,image/png）；传图后裁剪区按 3:4 显示；底部「取消」「确认」。点确认后弹窗关闭，预览图换成新上传的 CDN 地址（src 变化），这就是判断成功的依据",
     "cover_preview_img": [".cover-preview-wrap img.cover-img-vertical", ".cover-preview-wrap img"],
     "cover_hover": [".cover-preview-wrap .vertical-cover-wrap"],
     "cover_edit_btn": [".cover-preview-wrap .edit-btn"],
     "cover_dialog": [".edit-cover-dialog .weui-desktop-dialog"],
-    "cover_file_input": [".edit-cover-dialog .single-cover-uploader-wrap input[type=file]", ".single-cover-uploader-wrap input[type=file]"],
+    "cover_file_input": [
+      ".edit-cover-dialog .single-cover-uploader-wrap input[type=file]",
+      ".single-cover-uploader-wrap input[type=file]"
+    ],
     "cover_confirm": [".edit-cover-dialog .cover-set-footer button.weui-desktop-btn_primary"],
     "cover_cancel": [".edit-cover-dialog .cover-set-footer button.weui-desktop-btn_default"],
     "short_title_error": [".post-short-title-wrap .error-title"],
@@ -65,7 +138,9 @@
     "location_row": [".form-item:has(.label:text-is('位置'))"],
     "location_display": [".position-display"],
     "location_current": [".position-display .location-name"],
-    "location_search": ["input[placeholder*='搜索附近位置']"],
+    "location_search": [
+      "input[placeholder*='搜索附近位置']"
+    ],
     "location_option": [".location-item"],
     "location_none_text": ["不显示位置"],
     "_location_note": "位置默认按 IP 自动填城市；不填位置时必须主动选「不显示位置」",
@@ -81,26 +156,43 @@
     "link_text": ["选择链接"],
     "activity_display": [".post-activity-wrap .activity-display"],
     "activity_current": [".post-activity-wrap .activity-display .activity-name", ".post-activity-wrap .activity-display .not-involve"],
-    "activity_search": ["input[placeholder*='搜索活动']"],
+    "activity_search": [
+      "input[placeholder*='搜索活动']"
+    ],
     "activity_option": [".activity-filter-wrap .option-item"],
     "activity_option_name": [".name"],
     "activity_option_creator": [".creator-name"],
     "activity_none_text": ["不参与活动"],
     "_activity_note": "2026-11-26 T8 实测：点 .activity-display 展开，默认只有「不参与活动」；在「搜索活动」里输入关键词后出现 .option-item，里面 .creator-name「发起者 · 」+ .name「活动名」。选中后显示 .activity-name「发起者 · 活动名」",
-    "schedule_radio": [".post-time-wrap input[type=radio]"],
+    "schedule_radio": [
+      ".post-time-wrap input[type=radio]"
+    ],
     "schedule_text": ["定时"],
-    "schedule_off_radio": [".post-time-wrap input[type=radio][value='0']"],
-    "schedule_on_radio": [".post-time-wrap input[type=radio][value='1']"],
-    "schedule_off_label": [".post-time-wrap label:has(input[type=radio][value='0'])"],
-    "schedule_on_label": [".post-time-wrap label:has(input[type=radio][value='1'])"],
-    "schedule_input": [".post-time-wrap input[placeholder='请选择发表时间']", ".post-time-wrap .weui-desktop-picker__value_input input"],
+    "schedule_off_radio": [
+      ".post-time-wrap input[type=radio][value='0']"
+    ],
+    "schedule_on_radio": [
+      ".post-time-wrap input[type=radio][value='1']"
+    ],
+    "schedule_off_label": [
+      ".post-time-wrap label:has(input[type=radio][value='0'])"
+    ],
+    "schedule_on_label": [
+      ".post-time-wrap label:has(input[type=radio][value='1'])"
+    ],
+    "schedule_input": [
+      ".post-time-wrap input[placeholder='请选择发表时间']",
+      ".post-time-wrap .weui-desktop-picker__value_input input"
+    ],
     "schedule_day_panel": [".post-time-wrap .weui-desktop-picker__dd:not(.weui-desktop-picker__dd__time)"],
     "schedule_time_panel": [".post-time-wrap .weui-desktop-picker__dd__time"],
     "schedule_month_label": [".weui-desktop-picker__panel__hd .weui-desktop-picker__panel__label"],
     "schedule_next_month": [".weui-desktop-picker__panel__hd .weui-desktop-btn__icon__right"],
     "schedule_prev_month": [".weui-desktop-picker__panel__hd .weui-desktop-btn__icon__left"],
     "schedule_day_cell": ["a:not(.weui-desktop-picker__faded)"],
-    "schedule_time_input": ["input[placeholder='请选择时间']"],
+    "schedule_time_input": [
+      "input[placeholder='请选择时间']"
+    ],
     "schedule_hour_item": [".weui-desktop-picker__time__hour li"],
     "schedule_minute_item": [".weui-desktop-picker__time__minute li"],
     "schedule_disabled_class": "weui-desktop-picker__disabled",
@@ -109,7 +201,9 @@
     "_schedule_note": "2026-11-26 T6 实测：单选 value=0 不定时 / 1 定时；选定时后出现「发表时间」只读输入框，点开是日历（可翻月）+ 时间框（点开是 时 00~23、分 00~59 两列）。依次点 日→时→分 后输入框即为「YYYY-MM-DD HH:MM」，点 .label 收起。可选范围：页面加载时刻 ~ 30 天后（11-26 打开可选到 12-26）；禁用项带 schedule_disabled_class。浏览器按 Asia/Shanghai 跑，面板里就是北京时间。",
     "cover_edit": [".edit-btn"],
     "cover_text": ["编辑"],
-    "original_checkbox": [".declare-original-checkbox input[type=checkbox]"],
+    "original_checkbox": [
+      ".declare-original-checkbox input[type=checkbox]"
+    ],
     "original_text": ["声明原创"],
     "original_wrap": ".ant-checkbox",
     "original_on_class": "ant-checkbox-checked",
@@ -128,8 +222,15 @@
     "upload_error_text": ["上传失败", "格式不支持", "文件过大"],
     "desc_box_wrap": [".post-desc-box"],
     "desc_quick_btns": [".quick-btns"],
-    "toast_css": [".weui-desktop-toast", "[class*='toast']", ".weui-desktop-tips"],
-    "dialog_css": [".weui-desktop-dialog__wrp:visible .weui-desktop-dialog", "[role=dialog]:visible"],
+    "toast_css": [
+      ".weui-desktop-toast",
+      "[class*='toast']",
+      ".weui-desktop-tips"
+    ],
+    "dialog_css": [
+      ".weui-desktop-dialog__wrp:visible .weui-desktop-dialog",
+      "[role=dialog]:visible"
+    ],
     "verify_text": ["本人验证", "安全验证", "身份验证", "扫码验证", "管理员验证", "人脸验证", "实名验证", "扫码确认"],
     "success_text": ["发表成功", "发布成功", "已发表", "已提交审核", "审核中"],
     "_desc_limit_note": "2026-11-25 实测：描述超过 1000 字时描述框下方提示「描述超过1000字限制」，发表按钮置灰",
@@ -153,10 +254,7 @@
     "verify_frame_re": "captcha|verifycenter|secsdk",
     "never_click_re": "^\\s*(立即|定时|确认|一键)?(发布|发表|投稿)(作品|视频|笔记)?\\s*$",
     "file_input": "input[type=\"file\"]",
-    "guide_btn": [
-      "button:has-text(\"我知道了\")",
-      "button:text-is(\"跳过\")"
-    ],
+    "guide_btn": ["button:has-text(\"我知道了\")", "button:text-is(\"跳过\")", ".videoup-notification-dialog button"],
     "guide_layers": ".shepherd-element,.shepherd-modal-overlay-container,#react-joyride-portal,.react-joyride__spotlight",
     "upload_fail_re": "上传失败",
     "ai_option_re": "^\\s*(笔记|作品|内容|视频)?(含|包含|由|为).{0,4}AI.{0,2}(生成|合成|创作).{0,4}$",
@@ -164,57 +262,60 @@
     "ai_confirm": [
       "[class*=\"modal\"] button:has-text(\"确定\"), [role=\"dialog\"] button:has-text(\"确定\")",
       "[class*=\"modal\"] button:has-text(\"确认\"), [role=\"dialog\"] button:has-text(\"确认\")",
-   "[class*=\"modal\"] button:has-text(\"确 定\"), [role=\"dialog\"] button:has-text(\"确 定\")",
-   "[class*=\"modal\"] button:has-text(\"确 认\"), [role=\"dialog\"] button:has-text(\"确 认\")"
+      "[class*=\"modal\"] button:has-text(\"确 定\"), [role=\"dialog\"] button:has-text(\"确 定\")",
+      "[class*=\"modal\"] button:has-text(\"确 认\"), [role=\"dialog\"] button:has-text(\"确 认\")"
     ],
     "publish_name": "发布",
     "cover_skip": ["暂不设置"],
-  "disabled_class": "disabled"
+    "disabled_class": "disabled"
   },
   "douyin": {
-    "works": {"list_url": "https://creator.douyin.com/creator-micro/content/manage", "api_path": "/creator/pc/work_list", "api_query": "creator_pc_work_manage_version"},
+    "sched": {
+      "on": "label:has-text(\"定时发布\")",
+      "input": "input[format=\"yyyy-MM-dd HH:mm\"], .semi-datepicker input",
+      "close": ":text-is(\"发布时间\")"
+    },
+    "works": {
+      "list_url": "https://creator.douyin.com/creator-micro/content/manage",
+      "api_path": "/creator/pc/work_list",
+      "api_query": "creator_pc_work_manage_version"
+    },
     "login_refresh": "#douyin_login_comp_scan_code_qrcode_expired p:has-text(\"点击刷新\")",
     "login_qr": "#douyin_login_comp_scan_code_qrcode img[aria-label=\"二维码\"]",
     "title": "input[placeholder*=\"填写作品标题\"]",
     "editor": "div.zone-container[contenteditable=\"true\"]",
     "uploaded_re": "重新上传|上传成功|替换视频",
     "done_url_re": "creator\\.douyin\\.com/creator-micro/content/manage",
-    "ai_entry": [
-      "请选择自主声明",
-      "添加自主声明",
-      "自主声明",
-      "作品声明"
-    ],
-    "cover_entry_text": [
-      "编辑封面",
-      "选择封面",
-      "设置封面"
-    ],
+    "ai_entry": ["请选择自主声明", "添加自主声明", "自主声明", "作品声明"],
+    "cover_entry_text": ["编辑封面", "选择封面", "设置封面"],
     "cover_empty_text": "选择封面",
-  "cover_dialog": "div.dy-creator-content-modal",
-    "cover_file": [
-      ".semi-upload:has(.semi-upload-drag-area-main-text) input.semi-upload-hidden-input",
-      "input.semi-upload-hidden-input"
-    ],
-    "cover_ok": [
-      "完成"
-    ]
+    "cover_dialog": "div.dy-creator-content-modal",
+    "cover_file": [".semi-upload:has(.semi-upload-drag-area-main-text) input.semi-upload-hidden-input", "input.semi-upload-hidden-input"],
+    "cover_ok": ["完成"]
   },
   "kuaishou": {
-    "works": {"list_url": "https://cp.kuaishou.com/article/manage/video", "api_path": "/works/v2/video/pc/photo/list"},
+    "sched": {
+      "on": "label.ant-radio-wrapper:has-text(\"定时发布\")",
+      "input": "input[placeholder=\"选择日期时间\"]",
+      "panel": ".ant-picker-dropdown:visible",
+      "day": "td.ant-picker-cell[title=\"{day}\"]",
+      "next": ".ant-picker-header-next-btn",
+      "col": ".ant-picker-time-panel-column",
+      "cell": "li",
+      "ok": ".ant-picker-ok button"
+    },
+    "works": {
+      "list_url": "https://cp.kuaishou.com/article/manage/video",
+      "api_path": "/works/v2/video/pc/photo/list"
+    },
     "login_refresh": ".qrcode-status-timeout p.qrcode-refresh",
     "login_qr": ".qr-login .qrcode img[alt=\"qrcode\"]",
     "editor": "xpath=//*[contains(text(),\"描述\")]/following::*[@contenteditable=\"true\"][1]",
     "upload_btn": "button[class^='_upload-btn']",
     "uploading_re": "上传中",
     "done_url_re": "cp\\.kuaishou\\.com/article/manage",
-    "login_steps": [
-      "a.login:has-text(\"立即登录\")",
-      ".platform-switch.platform-switch-pc"
-    ],
-    "ai_entry": [
-      "作者声明"
-    ],
+    "login_steps": ["a.login:has-text(\"立即登录\")", ".platform-switch.platform-switch-pc"],
+    "ai_entry": ["作者声明"],
     "ai_entry_box": "xpath=following::*[contains(@class,\"ant-select-selector\")][1]",
     "cover_label": "span:has-text(\"封面设置\")",
     "cover_box": "xpath=(../following-sibling::div[1]//div)[1]",
@@ -223,13 +324,17 @@
     "cover_file": [
       "input[type=\"file\"]"
     ],
-    "cover_ok": [
-      "确认",
-      "确定"
-    ]
+    "cover_ok": ["确认", "确定"]
   },
   "xiaohongshu": {
-    "works": {"list_url": "https://creator.xiaohongshu.com/new/note-manager", "api_path": "/creator/note/user/posted"},
+    "sched": {
+      "on": ".post-time-switch-container .d-switch, .post-time-switch-container [class*=\"switch-simulator\"]",
+      "input": ".d-datepicker-main input.d-text"
+    },
+    "works": {
+      "list_url": "https://creator.xiaohongshu.com/new/note-manager",
+      "api_path": "/creator/note/user/posted"
+    },
     "login_refresh": "button:has-text(\"刷新\")",
     "login_qr": ":text(\"APP扫一扫登录\")",
     "title": "input[placeholder*=\"填写标题\"]",
@@ -237,28 +342,81 @@
     "topic_item": "#creator-editor-topic-container .item",
     "uploaded_re": "重新上传|上传成功|替换视频",
     "done_url_re": "creator\\.xiaohongshu\\.com/publish/success",
-    "login_steps": [
-      ".sso-login-wrapper:has(:text(\"短信登录\"):visible) img"
-    ],
-    "ai_entry": [
-      "添加内容类型声明",
-      "内容类型声明",
-      "笔记内容声明"
-    ],
+    "login_steps": [".sso-login-wrapper:has(:text(\"短信登录\"):visible) img"],
+    "ai_entry": ["添加内容类型声明", "内容类型声明", "笔记内容声明"],
     "cover_hover": "div.cover-plugin-preview div.default",
-  "cover_entry": ["div.cover-plugin-preview .cover-edit-entry-text", 
-      "div.upload-cover",
-      "div.cover-plugin-preview div.default.pointer"
-    ],
+    "cover_entry": ["div.cover-plugin-preview .cover-edit-entry-text", "div.upload-cover", "div.cover-plugin-preview div.default.pointer"],
     "cover_dialog": "div.d-modal:visible",
     "cover_tab_text": "上传封面",
     "cover_file": [
       "input[type=\"file\"][accept*=\"image\"]"
     ],
     "cover_file_last": true,
-    "cover_ok": [
-      "确定",
-      "完成"
-    ]
+    "cover_ok": ["确定", "完成"]
+  },
+  "bilibili": {
+    "_note": "发布页 2026-12-24 在真实账号上看过，填到发布前，没有点投稿",
+    "works": {
+      "list_url": "https://member.bilibili.com/platform/upload-manager/article",
+      "api_path": "/x/web/archives"
+    },
+    "login_qr": "img[alt=\"Scan me!\"]",
+    "login_refresh": ":text(\"点击刷新\")",
+    "title": "input[placeholder*=\"标题\"]",
+    "editor": "div.ql-editor[contenteditable=\"true\"]",
+    "tag_input": "input[placeholder*=\"标签\"]",
+    "uploaded_re": "上传完成",
+    "ai_entry": ["创作声明"],
+    "done_url_re": "member\\.bilibili\\.com/platform/upload-manager",
+    "done_text_re": "稿件投递成功|投稿成功",
+    "tag_old": ".tag-pre-wrp .label-item-v2-container svg.close",
+    "tag_list": ".tag-pre-wrp .label-item-v2-content",
+    "cover_entry": [".cover-module-main .cover-slot"],
+    "cover_dialog": ".cover-editor",
+    "cover_tick": ".sync.ratio_4_3 .bcc-checkbox",
+    "cover_ticked": ".sync.ratio_4_3 input",
+    "cover_cancel": ":text-is(\"取消\")",
+    "cover_ok_css": ".button.submit",
+    "cover_file": [
+      "input[type=\"file\"][accept*=\"image\"]"
+    ],
+    "cover_ok": ["完成"],
+    "cover_empty_text": "添加封面",
+    "ai_entry_box": "xpath=following::input[contains(@class,\"bcc-select-input-inner\")][1]",
+    "ai_value": ".statement-main input.bcc-select-input-inner",
+    "sched": {
+      "on": ".time-container .switch-container:not(.switch-container-active)",
+      "input": ".time-picker",
+      "read": ".time-picker .date-show",
+      "zone": ".date-picker-timezone-wrp input",
+      "zone_re": "UTC\\+08:00",
+      "date": ".date-picker-date",
+      "dates": ".date-picker-container",
+      "cells": ".date-wrp > .date-picker-body-item",
+      "next": ".next-btn-month",
+      "title": ".date-picker-nav-title",
+      "title_fmt": "{y}年{m}月",
+      "time": ".date-picker-timer",
+      "times": ".time-picker-container",
+      "cols": ".time-picker-panel-select-wrp",
+      "cell": "span",
+      "close": ".time-container h3"
+    }
+  },
+  "weibo": {
+    "_note": "发布页 2026-12-24 在真实账号上看过，填到发布前，没有点发布。选文件要从它自己的按钮走，直接塞进上传框没有反应",
+    "login_qr": "img[src*=\"qr.weibo.cn\"]",
+    "login_refresh": ":text(\"点击刷新\")",
+    "title": "input[placeholder*=\"标题\"]",
+    "editor": "textarea[placeholder*=\"有什么新鲜事\"], textarea",
+    "uploaded_re": "上传完成|上传成功|重新上传",
+    "ai_entry": ["内容声明"],
+    "done_url_re": "weibo\\.com/upload/(success|history)",
+    "done_text_re": "^\\s*(发布成功|视频发布成功)",
+    "upload_first": "button:has-text(\"上传视频\")",
+    "cover_chooser": "a:text-is(\"上传封面\")",
+    "cover_dialog": ".wbpro-layer:has(.wb_cropper), .wbpro-layer:has-text(\"编辑封面\")",
+    "cover_ok": ["完成"],
+    "ai_entry_box": "xpath=ancestor-or-self::*[contains(@class,\"woo-pop-ctrl\")][1]"
   }
 }

@@ -218,7 +218,10 @@ def test_why_waiting(tmpdb, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(publisher, "MANUAL_OPEN", set())
     monkeypatch.setattr(publisher, "RUNNING", {ids[0]})
     monkeypatch.setattr(creator, "live", lambda tid: {"phase": "ready"} if tid == ids[0] else None)
-    assert "等你处理" in why()[ids[1]] and ids[0] not in why() and "做完" in why()[ids[2]]
+    assert "做完" in why()[ids[1]] and ids[0] not in why() and "同一个账号" in why()[ids[2]]
+    monkeypatch.setattr(publisher.turn, "PARKED", {ids[0]})   # 停下等用户了：不挡别的账号
+    assert why()[ids[1]] == "马上开始" and "同一个账号" in why()[ids[2]]
+    monkeypatch.setattr(publisher.turn, "PARKED", set())
     monkeypatch.setattr(publisher, "RUNNING", set())
     db.mark_account_posting(a, time.time())
     assert "分钟后" in why()[ids[0]] and why()[ids[1]] == "马上开始"

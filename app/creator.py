@@ -8,7 +8,7 @@
   3. 登录、验证码、滑块、扫脸都停下等用户处理，不读取也不代填。
   4. 不隐藏自动化特征（见 session.account_context），平台不接受就如实报错，不绕。
   5. 可能已经发出去的一律标「结果未确认」，批量重发会跳过。
-页面定位全在 selectors.json 的 creator / douyin / kuaishou / xiaohongshu 段。
+页面定位全在 selectors.json 的 creator 段和各平台自己的段。
 """
 from __future__ import annotations
 
@@ -18,10 +18,11 @@ import re
 import time
 from pathlib import Path
 from typing import Awaitable, Callable
+from urllib.parse import urlparse
 
 from playwright.async_api import Error, Frame, Locator, Page, TimeoutError
 
-from . import config, db, media, platforms, progress
+from . import config, db, media, platforms, progress, schedule, turn
 
 log = logging.getLogger("sph.creator")
 
@@ -74,6 +75,11 @@ async def shown(page: Page, pattern: re.Pattern) -> bool:
     return False
 
 
+async def typed(loc: Locator) -> str:
+    """输入框里现在的字。微博是普通文本框，它的字要另外读，inner_text 读出来是空的。"""
+    return await loc.evaluate("e => 'value' in e ? e.value : e.innerText")
+
+
 async def video_input(page: Page, code: str) -> Locator | None:
     common, _ = _sel(code)
     for frame in page.frames:
@@ -111,6 +117,9 @@ async def login_status(page: Page, p: platforms.Platform) -> str:
         return "unknown"
     if await video_input(page, p.code) or ("upload_btn" in own and await find(page, own["upload_btn"])):
         return "ok"
+    # B 站、微博没登录时一定会被带到登录页（2026-12-24 看过）；停在发布页就是登录了，不靠还没核验过的上传按钮
+    if p.beta and urlparse(page.url).path == urlparse(p.home_url).path and await page.evaluate("document.readyState === 'complete' && document.body.innerText.trim().length > 10"):
+        return "ok"
     return "unknown"
 
 
@@ -142,6 +151,7 @@ async def renew_qr(page: Page, code: str) -> None:
 # ---------------- 正在跑的任务：界面看进度、用户点按钮 ----------------
 LIVE: dict[int, "Assist"] = {}
 RETRY_UPLOAD_SEC = 10
+BETA_FORM_SEC, BETA_UPLOAD_SEC = 60, 600   # B 站、微博：页面没核验过，认不出时最多等这么久就停下交给用户
 UP_WORDS = "上传|传输|已传"   # 页面上哪种百分比才算上传进度
 STOPPED: set[int] = set()    # 用户点了「停下」的任务，见 publisher.stop_task
 ACTIONS = {"publish", "sent", "not_sent"}
@@ -206,6 +216,11 @@ class Assist:
             return (["publish"] if can else []) + ["sent", "not_sent"]
         return ["sent", "not_sent"] if self.phase in ("check", "unsure") else []
 
+    async def _done_text(self) -> None:
+        """有的平台发完不换网址，只在页面上写「投递成功」。"""
+        if not self.sent and "done_text_re" in self.own and await shown(self.page, re.compile(self.own["done_text_re"])):
+            self.sent = True
+
     def _moved(self, frame: Frame) -> None:
         if self.filled and frame == self.page.main_frame and re.search(self.own["done_url_re"], frame.url):
             self.sent = True
@@ -228,10 +243,12 @@ class Assist:
         self.tell("verify", f"{self.p.name}要求安全验证，请在「正在发布」页里自己完成，完成后会自动继续")
         self.call(f"{self.p.name}要求安全验证")
         end = time.monotonic() + WAIT_VERIFY_SEC
-        while await needs_human(self.page, self.p.code):
-            if time.monotonic() > end:
-                raise CreatorError("等安全验证超时，已停下")
-            await self.pause(2)
+        async with turn.away(self.tid):
+            while await needs_human(self.page, self.p.code):
+                if time.monotonic() > end:
+                    raise CreatorError("等安全验证超时，已停下")
+                await self.pause(2)
+            self.tell("filling", "验证好了，等正在填的那条做完就接着做")
         self.tell(*before)
         await self.pause(1)
         return True
@@ -312,10 +329,13 @@ class Assist:
             if scans >= 3:  # 连看三次都是登录框，不是加载中途闪过
                 db.set_account_state(self.job["account_id"], login_state="expired")
                 raise CreatorError("登录已失效，请重新扫码")
-            if st == "ok":
+            if st == "ok" and "upload_first" in self.own:   # 微博：直接塞进上传框没反应，要点它的按钮选文件
+                if loc := await find(self.page, self.own["upload_first"]):
+                    return loc
+            elif st == "ok":
                 if loc := await video_input(self.page, self.p.code):
                     return loc
-                if time.monotonic() - start > 6 and (loc := await find(self.page, self.own["upload_btn"])):
+                if time.monotonic() - start > 6 and (loc := await find(self.page, self.own.get("upload_btn", []))):
                     return loc
             await self.pause(1)
         raise CreatorError(f"没有找到{self.p.name}的上传入口（页面可能改版，或账号没有发布权限）")
@@ -340,16 +360,18 @@ class Assist:
         await key.press("Enter")
         await self.pause(0.5)
         flat = lambda s: re.sub(r"\s", "", s)  # noqa: E731
-        if flat(self.job["descr"]) not in flat(await loc.inner_text()):
+        if flat(self.job["descr"]) not in flat(await typed(loc)):
             raise CreatorError("描述没有完整填入")
 
     async def fill_tags(self) -> None:
         loc = await self.wait(self.own["editor"], 10)
+        if "tag_input" in self.own:
+            return await self._tag_box()
         for tag in self.job["tags"]:
             if await self.guard():  # 验证时焦点会移走，回到正文末尾再接着打
                 await loc.click(timeout=8000)
                 await self.page.keyboard.press("Control+End")
-            await self.page.keyboard.type("#" + tag, delay=60)
+            await self.page.keyboard.type(self.p.tag_style.format(tag), delay=60)
             await self.pause(1.5)
             hit = await self._topic(tag)
             if hit:
@@ -357,9 +379,27 @@ class Assist:
             else:
                 await self.page.keyboard.press("Space")
             await self.pause(0.4)
-        text = await loc.inner_text()
+        text = await typed(loc)
         if missing := [t for t in self.job["tags"] if "#" + t not in text]:
             raise CreatorError("话题没有填全：" + "、".join(missing))
+
+    async def _tag_box(self) -> None:
+        """标签有单独的输入框（B 站）：填一个按一次回车。"""
+        box = await self.wait(self.own["tag_input"], 10)
+        old = self.page.locator(self.own["tag_old"]) if "tag_old" in self.own else None
+        for _ in range(12):   # 平台自己猜的标签去掉，只留用户写的，也免得超过上限
+            if old is None or not await old.count():
+                break
+            await old.first.click(timeout=4000)
+            await self.pause(0.3)
+        for tag in self.job["tags"]:
+            await box.click(timeout=5000)
+            await self.page.keyboard.insert_text(tag)
+            await self.page.keyboard.press("Enter")
+            await self.pause(0.5)
+        have = {x.strip().lstrip("#") for x in await self.page.locator(self.own["tag_list"]).all_inner_texts()}
+        if missing := [t for t in self.job["tags"] if t not in have]:
+            raise CreatorError("标签没有填全：" + "、".join(missing))
 
     async def _topic(self, tag: str) -> Locator | None:
         """小红书要从候选里点选才算话题，只选文字完全一样的，免得挂错。别的平台打空格就行。"""
@@ -371,7 +411,7 @@ class Assist:
         return None
 
     async def wait_uploaded(self) -> None:
-        end = time.monotonic() + config.UPLOAD_TIMEOUT_SEC + config.TRANSCODE_TIMEOUT_SEC
+        end = time.monotonic() + (BETA_UPLOAD_SEC if self.p.beta else config.UPLOAD_TIMEOUT_SEC + config.TRANSCODE_TIMEOUT_SEC)
         fail = re.compile(self.common["upload_fail_re"])
         while time.monotonic() < end:
             await self.guard()
@@ -387,6 +427,8 @@ class Assist:
             elif await shown(self.page, re.compile(self.own["uploaded_re"])):
                 return
             await self.pause(2)
+        if self.p.beta:   # 提示语还没核验过，认不出不等于没传上去
+            raise CreatorError("没认出视频传完没有，请在页面里看一眼")
         raise UploadFailed("等视频传完超时")
 
     async def declare_ai(self) -> None:
@@ -422,12 +464,21 @@ class Assist:
                 await self.click(b)
                 await self.pause(0.8)
                 break
-        if not await shown(self.page, re.compile(re.escape(name))):
+        if "ai_value" in self.own:   # B 站选完，字在输入框里
+            if name not in await self.page.locator(self.own["ai_value"]).first.input_value():
+                raise CreatorError("声明没有选上")
+        elif not await shown(self.page, re.compile(re.escape(name))):
             raise CreatorError("声明没有选上")
 
     async def set_cover(self) -> None:
         own = self.own
-        if "cover_label" in own:      # 快手
+        if "cover_dialog" not in own:
+            raise CreatorError(f"{self.p.name}的封面请在页面里自己放")
+        if "cover_chooser" in own:    # 微博：点「上传封面」直接弹选文件，选完再裁剪
+            async with self.page.expect_file_chooser(timeout=8000) as chooser:
+                await (await self.wait(own["cover_chooser"], 8)).click(timeout=5000)
+            await (await chooser.value).set_files(self.job["cover"])
+        elif "cover_label" in own:    # 快手
             label = await self.wait(own["cover_label"], 8)
             await label.locator(own["cover_box"]).first.click(timeout=5000)
         elif "cover_entry" in own:    # 小红书：鼠标移到封面上才出现「编辑封面」（2026-12-23 改版后）
@@ -451,7 +502,7 @@ class Assist:
             if await tab.count() and await tab.is_visible():   # 小红书新版没有这个标签，直接就能放
                 await self.click(tab)
                 await self.pause(1)
-        placed, end = False, time.monotonic() + 12
+        placed, end = "cover_chooser" in own, time.monotonic() + 12
         while not placed:      # 窗口先出来，里面的上传位置要过一会才有（2026-12-23 小红书真实遇到）
             for i, s in enumerate(own["cover_file"]):
                 inputs = dialog.locator(s)
@@ -465,6 +516,11 @@ class Assist:
                     raise CreatorError("封面窗口里没找到上传位置")
                 await self.pause(0.5)
         await self.pause(3)
+        if "cover_tick" in own:   # B 站要横竖两张，勾上「双比例同步」用同一张图
+            tick = dialog.locator(own["cover_tick"]).first
+            if await tick.count() and not await dialog.locator(own["cover_ticked"]).first.is_checked():
+                await tick.click(timeout=5000)
+                await self.pause(1.5)
         end = time.monotonic() + 60
         while time.monotonic() < end:
             await self.guard()
@@ -474,7 +530,7 @@ class Assist:
             if not await dialog.is_visible():
                 return
             for name in own["cover_ok"]:
-                b = dialog.get_by_role(BUTTON, name=zh(name)).first
+                b = dialog.locator(own["cover_ok_css"]).filter(has_text=zh(name)).first if "cover_ok_css" in own else dialog.get_by_role(BUTTON, name=zh(name)).first
                 if await b.count() and await b.is_visible() and await self._enabled(b):
                     await self.click(b)
                     for _ in range(8):   # 电脑忙时窗口要几秒才关，别急着再点
@@ -489,8 +545,8 @@ class Assist:
     async def close_cover(self) -> None:
         """封面没放成时把那个窗口关掉，别挡着后面的步骤。只点「取消」。"""
         try:
-            d = self.page.locator(self.own["cover_dialog"]).first
-            b = d.get_by_role(BUTTON, name=zh("取消")).first
+            d = self.page.locator(self.own.get("cover_dialog") or "#none").first
+            b = (d.locator(self.own["cover_cancel"]) if "cover_cancel" in self.own else d.get_by_role(BUTTON, name=zh("取消"))).first
             if await d.is_visible() and await b.count():
                 await self.click(b)
                 await self.pause(1)
@@ -514,6 +570,95 @@ class Assist:
                 return
             await self.pause(2)
         raise CreatorError("封面没有显示出来")
+
+    # ---------- 定时 ----------
+    async def set_schedule(self) -> None:
+        """选「定时发布」、填时间，再读回来核对。对不上就算没成功，不会变成马上发。"""
+        s, want = self.own["sched"], self.job["publish_at"]
+        when = schedule.parse(want)
+        if bad := schedule.check_for(self.p, when, creating=False):
+            raise CreatorError(bad)
+        box = await find(self.page, s["input"])
+        if box is None:
+            on = await self.wait(s["on"], 15)
+            await on.scroll_into_view_if_needed(timeout=5000)
+            await on.click(timeout=8000, force=True)     # 只是选项，不是发布按钮
+            box = await self.wait(s["input"], 10)
+        if "dates" in s:
+            await self._pick_parts(box, when)
+        elif "panel" in s:
+            await self._pick_time(s, box, when)
+        else:
+            await box.click(timeout=8000)
+            await self.page.keyboard.press("Control+A")
+            await self.page.keyboard.type(want, delay=40)
+            await self.page.keyboard.press("Enter")
+        if "close" in s:   # 日历还开着，点一下别处收起来，免得挡住发布按钮
+            await self.pause(0.5)
+            if (away := await find(self.page, s["close"])) is not None:
+                await away.click(timeout=5000)
+        await self.pause(1)
+        await self.same_time()
+        db.log(self.tid, f"已设好{self.p.name}的定时：北京时间 {want}，到点由平台自己发，电脑可以关")
+
+    async def _pick_time(self, s: dict, box: Locator, when) -> None:
+        """快手的时间框不能打字，要在日历里点。"""
+        await box.click(timeout=8000)
+        panel = self.page.locator(s["panel"]).first
+        await panel.wait_for(state="visible", timeout=8000)
+        day = panel.locator(s["day"].format(day=when.strftime("%Y-%m-%d"))).first
+        if not await day.count():     # 跨月：往后翻一页
+            await panel.locator(s["next"]).first.click(timeout=5000)
+            await self.pause(0.6)
+        if not await day.count() or "disabled" in (await day.get_attribute("class") or ""):
+            raise CreatorError(f"{self.p.name}的日历里不能选 {when:%m-%d}")
+        await day.click(timeout=5000)
+        for i, v in enumerate((when.hour, when.minute)):
+            await panel.locator(s["col"]).nth(i).locator(s["cell"]).filter(has_text=re.compile(rf"^\s*{v:02d}\s*$")).first.click(timeout=5000)
+            await self.pause(0.3)
+        await panel.locator(s["ok"]).first.click(timeout=5000)
+
+    async def _pick_parts(self, box: Locator, when) -> None:
+        """B 站：日期和时间分两个框点选，还能选时区，必须是北京时间。"""
+        s = self.own["sched"]
+        if not re.search(s["zone_re"], await box.locator(s["zone"]).first.input_value()):
+            raise CreatorError(f"{self.p.name}页面上选的不是北京时间，请自己设定时")
+        await box.locator(s["date"]).first.click(timeout=5000)
+        panel = box.locator(s["dates"]).first
+        await panel.wait_for(state="visible", timeout=5000)
+        want = s["title_fmt"].format(y=when.year, m=when.month)
+        for _ in range(2):
+            if (await panel.locator(s["title"]).first.inner_text()).strip() == want:
+                break
+            await panel.locator(s["next"]).first.click(timeout=5000)
+            await self.pause(0.6)
+        else:
+            if (await panel.locator(s["title"]).first.inner_text()).strip() != want:
+                raise CreatorError(f"{self.p.name}的日历翻不到 {when:%m} 月")
+        await self._cell(panel.locator(s["cells"]), str(when.day), f"{when:%m-%d}")
+        await self.pause(0.5)
+        if not await box.locator(s["times"]).count():
+            await box.locator(s["time"]).first.click(timeout=5000)
+            await self.pause(0.5)
+        for i, v in enumerate((when.hour, when.minute)):
+            await self._cell(box.locator(s["cols"]).nth(i).locator(s["cell"]), f"{v:02d}", f"{when:%H:%M}")
+            await self.pause(0.4)
+
+    async def _cell(self, cells: Locator, text: str, what: str) -> None:
+        c = cells.filter(has_text=re.compile(rf"^\s*{text}\s*$")).first
+        if not await c.count() or "disabled" in (await c.get_attribute("class") or ""):
+            raise CreatorError(f"{self.p.name}不能选 {what}")
+        await c.click(timeout=5000)
+
+    async def same_time(self) -> None:
+        s = self.own["sched"]
+        box = await find(self.page, s["input"])
+        if "read" in s:
+            got = " ".join(t.strip() for t in (await self.page.locator(s["read"]).all_inner_texts())[:2]) if box else ""
+        else:
+            got = (await box.input_value()).strip()[:16] if box else ""
+        if got != self.job["publish_at"]:
+            raise CreatorError(f"定时没设对：要 {self.job['publish_at']}，页面上是「{got or '没有时间'}」")
 
     async def _enabled(self, b: Locator) -> bool:
         return await b.is_enabled() and self.common["disabled_class"] not in (await b.get_attribute("class") or "")
@@ -548,13 +693,27 @@ class Assist:
         if await target.evaluate("e => e.tagName") == "INPUT":
             await put_file(self.page, target, self.job["video"])
         else:
-            try:
-                async with self.page.expect_file_chooser() as chooser:
-                    await target.click()
-                await (await chooser.value).set_files(self.job["video"])
-            except TimeoutError as e:
-                raise CreatorError("点了上传按钮，但没有出现选文件的窗口（页面可能改版，或被别的提示挡住）") from e
-        await self.wait(self.own["editor"], 300)
+            for left in (3, 2, 1, 0):   # 微博页面刚出来时按钮点了没反应，过几秒才行（2026-12-24 真实遇到）
+                try:
+                    async with self.page.expect_file_chooser(timeout=5000) as chooser:
+                        await target.click(timeout=8000)
+                    await (await chooser.value).set_files(self.job["video"])
+                    break
+                except TimeoutError as e:
+                    if not left:
+                        raise CreatorError("点了上传按钮，但没有出现选文件的窗口（页面可能改版，或被别的提示挡住）") from e
+                    await self.guard()
+        try:
+            await self.wait(self.own["editor"], BETA_FORM_SEC if self.p.beta else 300)
+        except CreatorError:
+            if not self.p.beta:
+                raise
+            # 页面还没核验过，认不出填写的地方：视频已经在传，停下让用户在页面里填，不关窗口
+            self.missed.append("填写内容")
+            self.whys["填写内容"] = "没认出填写的地方，视频已经选好了"
+            db.log(self.tid, f"没认出{self.p.name}填写的地方，截图：{await self.snap(self.page, self.tid, 'missed')}", "warn")
+            db.set_task_state(self.tid, "transcoding")
+            return db.set_task_state(self.tid, "ready")
         db.set_task_state(self.tid, "transcoding")
         await self.pause(1.5)
         await self.tidy()
@@ -573,15 +732,19 @@ class Assist:
             await self.step("勾选 AI 声明", self.declare_ai)
         if self.job["cover"] and "放封面" not in self.missed and "cover_empty_text" in self.own:
             await self.step("核对封面", self.check_cover)
+        if self.job.get("publish_at"):   # 放在最后：上传慢的话，前面设好的时间可能已经太近了
+            await self.step("设定时间", self.set_schedule)
         await self.guard()
         db.set_task_state(self.tid, "ready")
 
     # ---------- 停下等用户 ----------
     def _ready_message(self) -> str:
         if self.missed:
-            return f"停在发布前了。这几步没成功：{'、'.join(m + (f'（{self.whys[m]}）' if self.whys.get(m) else '') for m in self.missed)}。请在{self.p.name}页面里补好，再自己点发布"
+            return f"停在发布前了。这几步没成功：{'、'.join(m + (f'（{self.whys[m]}）' if self.whys.get(m) else '') for m in self.missed)}。请在{self.p.name}页面里补好{'，再看一下' + self.p.todo if self.p.todo else ''}，再自己点发布"
         if self.p.one_click:
             return "填好了，请看一眼页面，没问题就点「发布」"
+        if self.p.todo:
+            return f"填好了。请在{self.p.name}页面里看一下{self.p.todo}，再自己点发布"
         return f"填好了，请看一眼，没问题就在{self.p.name}页面里自己点发布"
 
     async def _editor_here(self) -> bool:
@@ -598,13 +761,15 @@ class Assist:
         if not self.clicked:
             self.tell(*(("ready", self._ready_message()) if self.phase != "ready" else (self.phase, self.message)))
             self.call(f"{self.p.name}填好了，等你发布：{self.job['nickname']}")
+        turn.park(self.tid)   # 后面只等用户，不再自动填，让别的账号先做
         # 自动发的点过了却没看到结果：少等一会，免得后面的平台一直排着
         end, warned = time.monotonic() + (min(WAIT_USER_SEC, AUTO_UNSURE_SEC) if self.clicked else WAIT_USER_SEC), False
         while time.monotonic() < end:
-            if not warned and end - time.monotonic() < min(600, WAIT_USER_SEC / 2):   # 快到点了再叫一次，后面的任务都在等它
+            if not warned and end - time.monotonic() < min(600, WAIT_USER_SEC / 2):   # 快到点了再叫一次
                 warned = True
                 self.call(f"{self.p.name}还在等你，10 分钟后会关掉窗口：{self.job['nickname']}")
             action, self.action = self.action, ""
+            await self._done_text()
             if action == "publish":
                 self.busy = True
                 try:
@@ -653,7 +818,10 @@ class Assist:
 
     async def _publish_button(self) -> Locator:
         name = zh(self.common["publish_name"])
-        for find_by in (lambda f: f.get_by_role(BUTTON, name=name), lambda f: f.get_by_text(name)):
+        ways = [lambda f: f.get_by_role(BUTTON, name=name), lambda f: f.get_by_text(name)]
+        if self.job.get("publish_at"):   # 选了定时，有的平台按钮会改叫「定时发布」
+            ways.insert(0, lambda f: f.get_by_role(BUTTON, name=zh("定时发布")))
+        for find_by in ways:
             found = [x for f in self.page.frames for x in await find_by(f).all() if await x.is_visible()]
             if len(found) == 1:
                 return found[0]
@@ -669,6 +837,8 @@ class Assist:
             await self.guard()
             if not await self._editor_here():
                 raise CreatorError("页面已经不是填好的内容了，没有点发布")
+            if self.job.get("publish_at"):   # 平台有时会把时间悄悄改回去，点之前再看一眼
+                await self.same_time()
             button = await self._publish_button()
             if not await self._enabled(button):
                 raise CreatorError("平台的发布按钮还不能点，没有点发布，请看页面提示")
@@ -722,8 +892,8 @@ def prepare(p: platforms.Platform, video: str, sha: str, cover: str, fit: bool) 
     if cover:
         try:
             tag = f"{Path(cover).stat().st_mtime_ns:x}_{Path(cover).stat().st_size:x}"
-            made = folder / f"cover_{tag}.jpg"
-            cover = str(made if made.exists() else media.make_cover(cover, media.COVER_SIZE, made))
+            made = folder / f"cover_{tag}_{p.cover[0]}x{p.cover[1]}.jpg"
+            cover = str(made if made.exists() else media.make_cover(cover, p.cover, made))
         except ImportError:
             notes.append("没有装 Pillow，封面没改比例，直接用原图")
         except OSError as e:
@@ -778,8 +948,10 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
         return {"ok": False, "error": msg}
 
     steps = [("打开平台页面", True), ("上传视频", True), ("填标题", task.get("post_title")), ("填描述", True), ("打话题", split_tags(task.get("topics") or "")),
-             ("等视频传完", True), ("放封面", task.get("cover")), ("勾选 AI 声明", task.get("ai")), ("核对封面", task.get("cover") and "cover_empty_text" in _sel(p.code)[1])]
+             ("等视频传完", True), ("放封面", task.get("cover")), ("勾选 AI 声明", task.get("ai")), ("核对封面", task.get("cover") and "cover_empty_text" in _sel(p.code)[1]), ("设定时间", task.get("publish_at"))]
     progress.begin(tid, [n for n, want in steps if want])
+    if task.get("publish_at") and (bad := schedule.check_for(p, schedule.parse(task["publish_at"]), creating=False)):
+        return fail(f"{bad}。没有发出，请重新选时间再发")   # 排队太久，平台已经不收这个时间了
     db.set_account_state(account["id"], status="busy")
     db.bump_attempt(tid)
     db.log(tid, f"开始执行，{p.name}账号={account['nickname']}{'（演练，不发布）' if dry_run else ''}")
@@ -797,7 +969,7 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             job = {"platform": p, "account_id": account["id"], "nickname": account["nickname"], "video": asset_path, "cover": (task.get("cover") or "").strip(), "ready": ready,
                    "title": task.get("post_title") or "", "descr": task.get("descr") or "",
-                   "tags": split_tags(task.get("topics") or ""), "ai": bool(task.get("ai")), "auto": bool(task.get("auto"))}
+                   "tags": split_tags(task.get("topics") or ""), "ai": bool(task.get("ai")), "auto": bool(task.get("auto")), "publish_at": task.get("publish_at") or ""}
             a = LIVE[tid] = Assist(tid, page, job, snapshot)
             try:
                 await a.fill()
@@ -808,7 +980,7 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
                 r = await a.hold()
                 if r["ok"]:
                     db.set_task_state(tid, "done")
-                    db.log(tid, f"发布完成：{r['evidence']}")
+                    db.log(tid, f"{'已交给平台定时，到点自动发' if job['publish_at'] else '发布完成'}：{r['evidence']}")
                 else:
                     db.set_task_state(tid, "failed", r["error"])
                     db.log(tid, r["error"], "warn")

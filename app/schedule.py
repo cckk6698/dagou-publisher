@@ -41,16 +41,30 @@ def fmt(when: _dt.datetime) -> str:
 RUN_MIN_LEAD_MIN = 2  # T7：执行时的下限。批量里排在后面的任务要等前面的跑完，建时留的 10 分钟会被吃掉一部分
 
 
-def check(when: _dt.datetime, now: _dt.datetime | None = None, min_lead: int = MIN_LEAD_MIN) -> str | None:
+def check(when: _dt.datetime, now: _dt.datetime | None = None, min_lead: int = MIN_LEAD_MIN, days: int = MAX_DAYS, name: str = "视频号") -> str | None:
     """在允许范围内返回 None，否则返回给用户看的原因。min_lead：建任务用 10 分钟，执行前用 RUN_MIN_LEAD_MIN。"""
     now = now or beijing_now()
     earliest = now + _dt.timedelta(minutes=min_lead)
-    latest_day = now.date() + _dt.timedelta(days=MAX_DAYS)
+    latest_day = now.date() + _dt.timedelta(days=days)
     if when < earliest:
-        return f"定时 {fmt(when)} 太近或已过：至少要比现在（北京时间 {fmt(now)}）晚 {min_lead} 分钟"
+        return f"定时 {fmt(when)} 太近或已过：{'' if name == '视频号' else name}至少要比现在（北京时间 {fmt(now)}）晚 {min_lead} 分钟"
     if when.date() > latest_day:
-        return f"定时 {fmt(when)} 太远：视频号最多只能定到 {MAX_DAYS} 天内（最晚 {latest_day.isoformat()} 当天）"
+        return f"定时 {fmt(when)} 太远：{name}最多只能定到 {days} 天内（最晚 {latest_day.isoformat()} 当天）"
     return None
+
+
+FILL_MIN = 20   # 除视频号外：建任务时在平台的下限上再多留这么久，给上传和排队
+
+
+def check_for(p, when: _dt.datetime, now: _dt.datetime | None = None, creating: bool = True) -> str | None:
+    """按平台自己的范围查。creating = 正在建任务（多留上传的时间）；否则是执行时。"""
+    if not p.sched:
+        return f"{p.name}不支持定时"
+    if p.code == "sph":
+        return check(when, now, MIN_LEAD_MIN if creating else RUN_MIN_LEAD_MIN)
+    if when.minute % p.sched_step:
+        return f"定时 {fmt(when)} 不行：{p.name}的分钟只能选 {p.sched_step} 的倍数，比如 {when.minute // p.sched_step * p.sched_step:02d} 分"
+    return check(when, now, p.sched[0] + (FILL_MIN if creating else 2), p.sched[1], p.name)
 
 
 def normalize(text: str, now: _dt.datetime | None = None) -> str:

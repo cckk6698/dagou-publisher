@@ -17,13 +17,15 @@ import asyncio
 import datetime
 import json
 import logging
+import re
 import time
 from typing import Callable
+from urllib.parse import urlencode
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
-from . import creator, db, platforms, schedule, session
+from . import comments, creator, db, platforms, schedule, session
 from .session import SEL
 
 log = logging.getLogger("sph.works")
@@ -86,6 +88,7 @@ def parse_item(it: dict, now: float | None = None) -> dict | None:
         "created_at": created,
         "publish_at": _ts(eff) or created,
         "state": state,
+        "review_state": "rejected" if state == "disabled" else "", "review": (it.get("disableInfo") or {}).get("disableMsg") or "" if state == "disabled" else "",
         "visible_type": it.get("visibleType"),
         "views": _int(it.get("readCount")),
         "likes": _int(it.get("likeCount")),
@@ -113,7 +116,7 @@ def parse_page(body) -> tuple[list, int | None, bool]:
 # 同一个做法：打开平台自己的作品管理页，只看页面自己加载的列表。字段 2026-12-23 在真实账号上看过。
 def _row(oid, **kw) -> dict:
     base = {"object_id": str(oid), "descr": "", "short_title": "", "cover_url": "", "duration": None, "created_at": None, "publish_at": None,
-            "state": "published", "visible_type": None, "views": 0, "likes": 0, "comments": 0, "forwards": 0, "favs": 0, "follows": 0}
+            "url": "", "review_state": "", "review": "", "state": "published", "visible_type": None, "views": 0, "likes": 0, "comments": 0, "forwards": 0, "favs": 0, "follows": 0}
     return {**base, **kw}
 
 
@@ -131,11 +134,28 @@ def ks_page(body) -> tuple[list, int | None, bool | None]:
     return items, (_int(total) if total is not None else None), None   # 没说还有没有下一页，按总数判断
 
 
+def _link(code: str, oid) -> str:
+    return platforms.get(code).link.format(id=oid)
+
+
+def judge(text: str, limited: bool = False) -> tuple[str, str]:
+    """平台写的审核说明 → (状态, 原话)。"""
+    t = (text or "").strip()
+    if not t and not limited:
+        return "", ""
+    if re.search(r"审核中|待审核|处理中", t):
+        return "reviewing", t
+    if re.search(r"未通过|不通过|驳回|违规|下架|删除|封禁|不可见|仅自己可见", t) and not limited:
+        return "rejected", t
+    return "limited", t
+
+
 def ks_item(it: dict, now: float | None = None) -> dict | None:
     if not isinstance(it, dict) or not it.get("workId"):
         return None
     at = _ts(_int(it.get("uploadTime")) // 1000)
-    return _row(it["workId"], descr=(it.get("title") or "").strip(), cover_url=it.get("publishCoverUrl") or "",
+    rs, why = judge(it.get("judgementTitle"))
+    return _row(it["workId"], url=_link("kuaishou", it["workId"]), review_state=rs, review=why, state="disabled" if rs == "rejected" else "published", descr=(it.get("title") or "").strip(), cover_url=it.get("publishCoverUrl") or "",
                 duration=_int(it.get("durationSecond")) or None, created_at=at, publish_at=at,
                 views=_int(it.get("playCount")), likes=_int(it.get("likeCount")), comments=_int(it.get("commentCount")))
 
@@ -155,11 +175,14 @@ def xhs_item(it: dict, now: float | None = None) -> dict | None:
     plan = _int(it.get("schedule_post_time"))
     plan = plan // 1000 if plan > 10**11 else plan
     at = _ts(it.get("visible_time")) or it.get("time") or None
-    return _row(it["id"], short_title=(it.get("display_title") or "").strip(),
+    tab, why = _int(it.get("tab_status")), (it.get("permission_msg") or "").strip()   # 页面上的三个标签：1 已发布，2 审核中，3 未通过
+    token = it.get("xsec_token") or ""   # 不带它，网页版会说「暂时无法浏览」
+    return _row(it["id"], url=_link("xiaohongshu", it["id"]) + (f"?{urlencode({'xsec_token': token, 'xsec_source': it.get('xsec_source') or 'pc_creatormng'})}" if token else ""),
+                review_state={2: "reviewing", 3: "rejected"}.get(tab, ""), review=why, short_title=(it.get("display_title") or "").strip(),
                 cover_url=((it.get("images_list") or [{}])[0].get("url") or "").replace("http://", "https://", 1),
                 duration=_int((it.get("video_info") or {}).get("duration")) or None, created_at=at, publish_at=_ts(plan) or at,
-                state="scheduled" if plan > (time.time() if now is None else now) else "published",
-                visible_type=1 if not _int(it.get("permission_code")) else 100 + _int(it["permission_code"]),
+                state="scheduled" if plan > (time.time() if now is None else now) else "disabled" if tab == 3 else "published",
+                visible_type=1 if not _int(it.get("permission_code")) else 200 + _int(it["permission_code"]),
                 views=_int(it.get("view_count")), likes=_int(it.get("likes")), comments=_int(it.get("comments_count")),
                 forwards=_int(it.get("shared_count")), favs=_int(it.get("collected_count")))
 
@@ -179,15 +202,45 @@ def dy_item(it: dict, now: float | None = None) -> dict | None:
     if st.get("is_delete"):
         return None
     bad = st.get("is_prohibited") or _int((it.get("review_struct") or {}).get("status")) == 3   # 3 = 页面上标「流量减少」
-    return _row(it["aweme_id"], descr=(it.get("desc") or "").strip(), cover_url=((it.get("Cover") or {}).get("url_list") or [""])[0],
+    rv = it.get("review_struct") or {}
+    try:
+        more = json.loads(rv.get("extra") or "{}")
+    except (ValueError, TypeError):
+        more = {}
+    why = "：".join(filter(None, [rv.get("status_desc") or "", more.get("reason_brief") or "" if isinstance(more, dict) else ""]))
+    rs = "rejected" if st.get("is_prohibited") else "reviewing" if st.get("in_reviewing") else judge(why, _int(rv.get("status")) == 3)[0]
+    return _row(it["aweme_id"], url="" if st.get("private_status") or st.get("is_private") else _link("douyin", it["aweme_id"]), review_state=rs, review=why, descr=(it.get("desc") or "").strip(), cover_url=((it.get("Cover") or {}).get("url_list") or [""])[0],
                 duration=_int(it.get("duration")) // 1000 or None, created_at=_ts(at), publish_at=_ts(at),
                 state="disabled" if bad else "scheduled" if at > (time.time() if now is None else now) else "published",
-                visible_type=1 if not _int(st.get("private_status")) and not st.get("is_private") else 100 + _int(st.get("private_status")),
+                visible_type=100 + _int(st.get("private_status")) if _int(st.get("private_status")) else db.HIDDEN if st.get("is_private") else 1,
                 views=_int(n.get("play_count")), likes=_int(n.get("digg_count")), comments=_int(n.get("comment_count")),
                 forwards=_int(n.get("share_count")), favs=_int(n.get("collect_count")))
 
 
-READERS: dict[str, tuple[Callable, Callable]] = {"douyin": (dy_page, dy_item), "kuaishou": (ks_page, ks_item), "xiaohongshu": (xhs_page, xhs_item)}
+def bili_page(d: dict) -> tuple[list[dict], int | None, bool | None]:
+    data = d.get("data") or {}
+    pg = data.get("page") or {}
+    items = data.get("arc_audits") or []
+    n, size, total = _int(pg.get("pn")), _int(pg.get("ps")), _int(pg.get("count"))
+    return items, total, n * size < total if size else False
+
+
+def bili_item(it: dict) -> dict | None:
+    """字段按公开资料写的，还没在真实账号上核对。state < 0 = 没通过或审核中，说明在 state_desc / reject_reason。"""
+    a, st = it.get("Archive") or {}, it.get("stat") or {}
+    if not a.get("bvid"):
+        return None
+    why = a.get("reject_reason") or (a.get("state_desc") or "" if _int(a.get("state")) < 0 else "")
+    rs = judge(why)[0] if why else ""
+    rs = "rejected" if _int(a.get("state")) in (-2, -4, -16) else rs
+    at = _ts(a.get("ptime") or a.get("ctime"))
+    return _row(a["bvid"], url=_link("bilibili", a["bvid"]) if not rs else "", review_state=rs, review=why, state="disabled" if rs == "rejected" else "published",
+                descr=a.get("desc") or "", short_title=a.get("title") or "", cover_url=a.get("cover") or "", duration=_int(a.get("duration")) or None,
+                created_at=at, publish_at=at, visible_type=1, views=_int(st.get("view")), likes=_int(st.get("like")), comments=_int(st.get("reply")),
+                forwards=_int(st.get("share")), favs=_int(st.get("favorite")))
+
+
+READERS: dict[str, tuple[Callable, Callable]] = {"bilibili": (bili_page, bili_item), "douyin": (dy_page, dy_item), "kuaishou": (ks_page, ks_item), "xiaohongshu": (xhs_page, xhs_item)}
 
 
 async def read_other(page: Page, code: str, report: Callable[[str], None] | None = None) -> dict:
@@ -355,7 +408,7 @@ async def read_works(page: Page, report: Callable[[str], None] | None = None) ->
     return {"rows": list(rows.values()), "total": total, "complete": complete, "note": note}
 
 
-async def sync_account(account: dict, report: Callable[[str], None] | None = None) -> dict:
+async def sync_account(account: dict, report: Callable[[str], None] | None = None, after: Callable | None = None) -> dict:
     """开该账号的浏览器（最小化）读一次作品列表并入库。返回 {fetched, new, gone, total, complete, note}。"""
     say = report or (lambda _s: None)
     say("opening")
@@ -368,8 +421,14 @@ async def sync_account(account: dict, report: Callable[[str], None] | None = Non
         except NeedLogin:
             db.set_account_state(account["id"], login_state="expired")
             raise
-    saved = db.save_works(account["id"], res["rows"], res["total"], res["complete"], res["note"])
-    db.set_account_state(account["id"], login_state="ok")
+        saved = db.save_works(account["id"], res["rows"], res["total"], res["complete"], res["note"])
+        db.set_account_state(account["id"], login_state="ok")
+        if after:    # 同一个窗口里顺便读评论；读不到不影响作品同步
+            try:
+                saved["comments"] = await after(page, say)
+            except (PlaywrightError, comments.CommentsError) as e:
+                log.warning("评论没读到 账号=%s：%s", account["id"], str(e)[:200])
+                saved["comments_error"] = str(e).splitlines()[0][:120] if isinstance(e, comments.CommentsError) else "评论页没读完"
     log.info("作品同步 账号=%s 读到 %s 条（平台总数 %s，完整=%s）%s", account["id"], saved["fetched"],
              res["total"], res["complete"], res["note"])
     return {**saved, "total": res["total"], "complete": res["complete"], "note": res["note"]}

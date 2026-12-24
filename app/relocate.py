@@ -157,6 +157,10 @@ def move(src: Path, to: Path) -> None:
             for aid, p in c.execute("SELECT id, profile_dir FROM accounts").fetchall():
                 if p and os.path.normcase(p).startswith(os.path.normcase(old + os.sep)):
                     c.execute("UPDATE accounts SET profile_dir=? WHERE id=?", (str(to) + p[len(old):], aid))
+            for table in ("assets", "tasks"):   # 软件里做的封面也在数据文件夹里
+                for i, p in c.execute(f"SELECT id, cover FROM {table} WHERE cover<>''").fetchall():
+                    if os.path.normcase(p).startswith(os.path.normcase(old + os.sep)):
+                        c.execute(f"UPDATE {table} SET cover=? WHERE id=?", (str(to) + p[len(old):], i))
         if to.exists():
             to.rmdir()   # target_for 保证是空的；不空会报错，不会覆盖
         tmp.rename(to)

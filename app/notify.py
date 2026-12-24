@@ -27,7 +27,8 @@ from . import config, db, qqbot, settings, wecombot
 
 log = logging.getLogger("sph.notify")
 KIND_SETTING = {"need_you": "notify_need_you", "offline": "notify_offline", "task_failed": "notify_task_failed", "comment_failed": "notify_task_failed",
-                "hot": "notify_rules", "cold": "notify_rules"}
+                "hot": "notify_rules", "cold": "notify_rules",
+                "review": "notify_review", "comment": "notify_comment", "daily": "daily_on"}
 APP_TAG = f"【{config.APP_TITLE}】"
 
 

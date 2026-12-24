@@ -165,9 +165,12 @@ def test_read_other_need_login_and_verify(monkeypatch):
         asyncio.run(works.read_other(_Page("/没有", []), "xiaohongshu"))
 
 
-def test_all_platforms_can_sync_but_only_sph_is_timed(tmpdb, monkeypatch):  # noqa: F811
+def test_all_platforms_sync_on_their_own(tmpdb, monkeypatch):  # noqa: F811
     sel = json.loads((Path(works.__file__).parents[1] / "selectors.json").read_text(encoding="utf-8"))
     for p in platforms.PLATFORMS.values():
+        if p.code == "weibo":  # 用户的号还没有视频，没见过数据格式，没接
+            assert "works" not in p.supports
+            continue
         assert "works" in p.supports
         if p.code != platforms.SPH:
             assert sel[p.code]["works"]["list_url"].startswith(f"https://{p.host}/") and p.code in works.READERS
@@ -176,7 +179,7 @@ def test_all_platforms_can_sync_but_only_sph_is_timed(tmpdb, monkeypatch):  # no
     monkeypatch.setattr(server.monitor, "pick_due", lambda ids, _s: seen.extend(ids))
     db.set_account_state(tmpdb["aid"], login_state="ok")
     asyncio.run(server._monitor_tick({}))
-    assert seen == [tmpdb["aid"]]
+    assert len(seen) == 5 and tmpdb["aid"] in seen
 
 
 def test_douyin_rows():
@@ -313,10 +316,7 @@ def test_short_gap_between_different_platforms(tmpdb, monkeypatch):  # noqa: F81
 
     async def fake_sleep(sec):
         sleeps.append(sec)
-        if not db.pending_tasks():
-            raise asyncio.CancelledError
     monkeypatch.setattr(publisher, "run_task", fake_run)
     monkeypatch.setattr(publisher.asyncio, "sleep", fake_sleep)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(publisher.worker_loop())
-    assert 5 <= sleeps[0] <= 15 and sleeps[1] >= 30      # 抖音→快手换了平台；快手→快手还是老规矩
+    asyncio.run(publisher.worker_loop())
+    assert len(sleeps) == 2 and 4.5 <= sleeps[0] <= 15 and sleeps[1] >= 29.5      # 抖音→快手换了平台；快手→快手还是老规矩

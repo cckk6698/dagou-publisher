@@ -127,6 +127,9 @@ CREATE TABLE IF NOT EXISTS works (
   forwards     INTEGER NOT NULL DEFAULT 0,
   favs         INTEGER NOT NULL DEFAULT 0,    -- 推荐（大拇指）
   follows      INTEGER NOT NULL DEFAULT 0,    -- 由该作品带来的关注
+  url          TEXT NOT NULL DEFAULT '',      -- 作品网页地址
+  review_state TEXT,                          -- 平台审核：''=正常 reviewing=审核中 rejected=没通过 limited=限流；NULL=旧版本没读过
+  review       TEXT NOT NULL DEFAULT '',      -- 平台给的原因
   gone         INTEGER NOT NULL DEFAULT 0,    -- 上次完整同步时平台列表里已没有（删了 / 不可见）
   first_seen   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   synced_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
@@ -192,6 +195,35 @@ CREATE TABLE IF NOT EXISTS work_samples (
   comments   INTEGER NOT NULL DEFAULT 0,
   forwards   INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (account_id, object_id, ts)
+);
+
+-- 0.23.0：评论。只读平台评论管理页自己加载的；回复只在用户点了「回复」时才发
+CREATE TABLE IF NOT EXISTS comments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  object_id   TEXT NOT NULL,                 -- 哪条作品（works.object_id）
+  comment_id  TEXT NOT NULL,                 -- 平台评论 ID
+  parent_id   TEXT NOT NULL DEFAULT '',      -- 回复的是哪条
+  user_name   TEXT NOT NULL DEFAULT '',
+  avatar      TEXT NOT NULL DEFAULT '',
+  text        TEXT NOT NULL DEFAULT '',
+  at          TEXT,                          -- 北京时间
+  likes       INTEGER NOT NULL DEFAULT 0,
+  replies     INTEGER NOT NULL DEFAULT 0,
+  mine        INTEGER NOT NULL DEFAULT 0,    -- 1 = 自己发的
+  seen        INTEGER NOT NULL DEFAULT 0,    -- 1 = 在软件里看过了
+  reply       TEXT NOT NULL DEFAULT '',      -- 在软件里回的内容
+  reply_state TEXT NOT NULL DEFAULT '',      -- sending / done / failed / unsure
+  reply_error TEXT NOT NULL DEFAULT '',
+  first_seen  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE(account_id, comment_id)
+);
+CREATE TABLE IF NOT EXISTS comments_sync (    -- 每条作品上次读评论时平台显示有几条，没变就不再打开
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  object_id  TEXT NOT NULL,
+  n          INTEGER NOT NULL DEFAULT 0,
+  at         TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  PRIMARY KEY (account_id, object_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_state   ON tasks(state);

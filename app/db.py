@@ -83,6 +83,14 @@ _NEW_COLUMNS = {
         ("fit", "INTEGER NOT NULL DEFAULT 0"),
         # 用户在预览页确认过「自动发」：填全后程序替用户点一次发布。旧任务是 0，仍停下等用户点
         ("auto", "INTEGER NOT NULL DEFAULT 0"),
+        # 0.23.0：发布后在平台作品列表里核对到的是哪条。verify：ok / missing
+        ("work_id", "TEXT"),
+        ("verify", "TEXT"),
+    ],
+    "works": [
+        ("url", "TEXT NOT NULL DEFAULT ''"),
+        ("review_state", "TEXT"),
+        ("review", "TEXT NOT NULL DEFAULT ''"),
     ],
 }
 
@@ -161,9 +169,10 @@ def del_group(gid: int) -> int:
 # ---------------- accounts ----------------
 def list_accounts() -> list[dict]:
     return q(
-        """SELECT a.*, g.name AS group_name, p.label AS proxy_label, s.synced_at,
+        f"""SELECT a.*, g.name AS group_name, p.label AS proxy_label, s.synced_at,
                   CASE WHEN s.complete=0 THEN s.note END AS sync_partial,
-                  (SELECT COUNT(*) FROM works w WHERE w.account_id=a.id AND w.gone=0) AS synced_n
+                  (SELECT COUNT(*) FROM works w WHERE w.account_id=a.id AND w.gone=0) AS synced_n,
+                  (SELECT COUNT(*) FROM works w WHERE w.account_id=a.id AND w.gone=0 AND w.visible_type={HIDDEN}) AS hidden_n
            FROM accounts a
            LEFT JOIN works_sync s ON s.account_id=a.id
            LEFT JOIN groups  g ON g.id = a.group_id
@@ -282,10 +291,14 @@ def task_stats(days: int = 14) -> dict:
 
 # ---------------- 作品（T13） ----------------
 WORK_FIELDS = ("descr", "short_title", "cover_url", "duration", "created_at", "publish_at", "state", "visible_type",
-               "views", "likes", "comments", "forwards", "favs", "follows")
+               "views", "likes", "comments", "forwards", "favs", "follows", "url", "review_state", "review")
 # 排序白名单：界面传 key，SQL 里只用这里的值
 WORK_SORTS = {"time": "COALESCE(w.publish_at, w.created_at) DESC", "views": "w.views DESC", "likes": "w.likes DESC",
               "comments": "w.comments DESC", "forwards": "w.forwards DESC"}
+
+
+HIDDEN = 101   # 抖音「私密」作品的 visible_type。抖音后台对它们一个数字都不显示（接口里播放是 0，点赞却是老数字），所以不算进任何合计
+_SHOWN = f"COALESCE(w.visible_type,1)<>{HIDDEN}"
 
 
 def save_works(aid: int, rows: list[dict], total: int | None, complete: bool, note: str = "") -> dict:
@@ -298,8 +311,10 @@ def save_works(aid: int, rows: list[dict], total: int | None, complete: bool, no
     marks = ", ".join("?" for _ in WORK_FIELDS)
     upd = ", ".join(f"{k}=excluded.{k}" for k in WORK_FIELDS)
     with conn() as c:
-        before = {r[0] for r in c.execute("SELECT object_id FROM works WHERE account_id=?", (aid,))}
+        old = {r[0]: r[1] for r in c.execute("SELECT object_id, review_state FROM works WHERE account_id=?", (aid,))}
+        before = set(old)
         for r in rows:
+            r = {**r, "url": r.get("url") or "", "review": r.get("review") or "", "review_state": r.get("review_state") or ""}
             c.execute(
                 f"""INSERT INTO works(account_id, object_id, {cols}) VALUES(?, ?, {marks})
                     ON CONFLICT(account_id, object_id) DO UPDATE SET {upd}, gone=0,
@@ -324,7 +339,11 @@ def save_works(aid: int, rows: list[dict], total: int | None, complete: bool, no
              for r in rows])
         c.execute("DELETE FROM work_samples WHERE ts < ?", (ts - 7 * 86400,))
     snapshot(aid)  # T14：作品数字更新后记进当天快照
-    return {"fetched": len(rows), "new": len(set(seen) - before), "gone": gone}
+    recent = (_dt.datetime.now(_BJ) - _dt.timedelta(days=7)).strftime("%Y-%m-%d %H:%M")
+    bad = [r for r in rows if r.get("review_state") in ("rejected", "limited") and old.get(r["object_id"]) != r["review_state"]
+           # 第一次读到的旧作品早就这样了，不提醒；刚发的、或以前正常现在变了的才提醒
+           and (old.get(r["object_id"]) is not None or (r.get("publish_at") or "") >= recent)]
+    return {"fetched": len(rows), "new": len(set(seen) - before), "gone": gone, "bad": bad}
 
 
 def _in(col: str, aid) -> tuple[str, list]:
@@ -346,14 +365,16 @@ def list_works(aid=None, keyword: str = "", state: str = "", sort: str = "time",
         where.append("(w.descr LIKE ? ESCAPE '\\' OR w.short_title LIKE ? ESCAPE '\\')"); args += [f"%{like}%"] * 2
     if state == "gone":
         where.append("w.gone=1")
+    elif state == "hidden":
+        where.append(f"w.gone=0 AND NOT {_SHOWN}")
     else:
         if state:
-            where.append("w.state=?"); args.append(state)
+            where.append(f"w.state=? AND {_SHOWN}"); args.append(state)
         if not include_gone:
             where.append("w.gone=0")
     sql = ("SELECT w.*, a.nickname FROM works w JOIN accounts a ON a.id=w.account_id"
            + (" WHERE " + " AND ".join(where) if where else "")
-           + f" ORDER BY {WORK_SORTS.get(sort, WORK_SORTS['time'])}, w.object_id LIMIT ?")
+           + f" ORDER BY {'' if sort == 'time' else f'{_SHOWN} DESC, '}{WORK_SORTS.get(sort, WORK_SORTS['time'])}, w.object_id LIMIT ?")
     return q(sql, (*args, max(1, min(limit, 2000))))
 
 
@@ -371,8 +392,11 @@ def list_events(limit: int = 100, unread_only: bool = False) -> list[dict]:
              + (" WHERE e.read=0" if unread_only else "") + " ORDER BY e.id DESC LIMIT ?", (limit,))
 
 
+FLOW_METRICS = ("views", "likes", "comments", "forwards")
+
+
 def work_flows(aid=None, within_days: int = 7) -> list[dict]:
-    """每个作品最近两次采样之间的增量和每小时流速。只有一次采样的 rate=None。
+    """每个作品最近两次采样之间，播放 / 点赞 / 评论 / 转发各涨了多少、折算每小时多少。只有一次采样的都是 None。
 
     两次采样间隔不到 5 分钟时不算流速（手动连点同步，时间太短，算出来没意义）。
     """
@@ -380,7 +404,7 @@ def work_flows(aid=None, within_days: int = 7) -> list[dict]:
     cond, ids = _in("account_id", aid)
     rows = q(
         f"""SELECT w.*, a.nickname FROM works w JOIN accounts a ON a.id=w.account_id
-            WHERE w.gone=0 {"AND w." + cond if cond else ""}""", ids)
+            WHERE w.gone=0 AND {_SHOWN} {"AND w." + cond if cond else ""}""", ids)
     samples: dict[tuple, list] = {}
     for s in q("SELECT * FROM work_samples WHERE ts >= ?" + (" AND " + cond if cond else "") + " ORDER BY ts",
                (since, *ids)):
@@ -390,12 +414,13 @@ def work_flows(aid=None, within_days: int = 7) -> list[dict]:
         ss = samples.get((w["account_id"], w["object_id"]), [])
         last = ss[-1] if ss else None
         prev = next((p for p in reversed(ss[:-1]) if last and last["ts"] - p["ts"] >= 300), None)
-        rate = gain = mins = None
+        mins, gains, rates = None, dict.fromkeys(FLOW_METRICS), dict.fromkeys(FLOW_METRICS)
         if last and prev:
-            gain = last["views"] - prev["views"]
             mins = round((last["ts"] - prev["ts"]) / 60)
-            rate = round(gain * 3600 / (last["ts"] - prev["ts"]), 1)
-        out.append({**w, "samples": len(ss), "gain": gain, "gain_minutes": mins, "rate": rate,
+            for k in FLOW_METRICS:
+                gains[k] = last[k] - prev[k]
+                rates[k] = round(gains[k] * 3600 / (last["ts"] - prev["ts"]), 1)
+        out.append({**w, "samples": len(ss), "gain": gains["views"], "gain_minutes": mins, "rate": rates["views"], "gains": gains, "rates": rates,
                     "sampled_at": last and _dt.datetime.fromtimestamp(last["ts"]).strftime("%Y-%m-%d %H:%M")})
     return out
 
@@ -433,9 +458,9 @@ def snapshot(aid: int, day: str | None = None) -> None:
     if not acc:
         return
     synced = q1("SELECT 1 FROM works_sync WHERE account_id=?", (aid,)) is not None
-    s = q1("""SELECT COUNT(*) n, COALESCE(SUM(views),0) views, COALESCE(SUM(likes),0) likes, COALESCE(SUM(comments),0) comments,
+    s = q1(f"""SELECT COUNT(*) n, COALESCE(SUM(views),0) views, COALESCE(SUM(likes),0) likes, COALESCE(SUM(comments),0) comments,
                      COALESCE(SUM(forwards),0) forwards, COALESCE(SUM(favs),0) favs, COALESCE(SUM(follows),0) follows
-              FROM works WHERE account_id=? AND gone=0""", (aid,)) if synced else {}
+              FROM works w WHERE account_id=? AND gone=0 AND {_SHOWN}""", (aid,)) if synced else {}
     keys = ("views", "likes", "comments", "forwards", "favs", "follows")
     execute(
         f"""INSERT INTO account_daily(account_id, day, fans, works, synced, {", ".join(keys)}, updated_at)
@@ -443,6 +468,17 @@ def snapshot(aid: int, day: str | None = None) -> None:
             ON CONFLICT(account_id, day) DO UPDATE SET fans=excluded.fans, works=excluded.works, synced=excluded.synced,
             {", ".join(f"{k}=excluded.{k}" for k in keys)}, updated_at=excluded.updated_at""",
         (aid, day or bj_today().isoformat(), acc["fans"], acc["works"], s.get("n"), *(s.get(k) for k in keys)))
+
+
+def fix_hidden_snapshots() -> None:
+    """0.22.0：以前把抖音私密作品的老点赞算进了每天的合计。没法知道当天公开的是多少，旧的几天改成「没有数据」，当天的重算。只做一次。"""
+    if get_settings().get("hidden_fixed"):
+        return
+    for r in q("SELECT DISTINCT account_id FROM works WHERE visible_type=?", (HIDDEN,)):
+        execute("""UPDATE account_daily SET synced=NULL, views=NULL, likes=NULL, comments=NULL, forwards=NULL, favs=NULL, follows=NULL
+                   WHERE account_id=?""", (r["account_id"],))
+        snapshot(r["account_id"])
+    put_settings({"hidden_fixed": True})
 
 
 def backfill_snapshots() -> int:
@@ -502,14 +538,14 @@ def daily_overview(days: int = 30, aid: int | None = None) -> dict:
 def works_stats() -> list[dict]:
     """按账号汇总（不含已删除的），带最近一次同步结果。没同步过的账号也列出来。"""
     return q(
-        """SELECT a.id, a.nickname, s.synced_at, s.total, s.fetched, s.complete, s.note,
-                  COUNT(w.object_id) n, SUM(w.state='scheduled') scheduled,
+        f"""SELECT a.id, a.nickname, s.synced_at, s.total, s.fetched, s.complete, s.note,
+                  COUNT(w.object_id) n, (SELECT COUNT(*) FROM works h WHERE h.account_id=a.id AND h.gone=0 AND h.visible_type={HIDDEN}) hidden, SUM(w.state='scheduled') scheduled,
                   COALESCE(SUM(w.views),0) views, COALESCE(SUM(w.likes),0) likes, COALESCE(SUM(w.comments),0) comments,
                   COALESCE(SUM(w.forwards),0) forwards, COALESCE(SUM(w.favs),0) favs, COALESCE(SUM(w.follows),0) follows,
                   MAX(COALESCE(w.publish_at, w.created_at)) latest
            FROM accounts a
            LEFT JOIN works_sync s ON s.account_id=a.id
-           LEFT JOIN works w ON w.account_id=a.id AND w.gone=0
+           LEFT JOIN works w ON w.account_id=a.id AND w.gone=0 AND {_SHOWN}
            GROUP BY a.id ORDER BY views DESC, a.id""")
 
 
@@ -614,8 +650,9 @@ def mark_account_posting(aid: int, ts: float) -> None:
 
 def list_tasks(limit: int = 200) -> list[dict]:
     return q(
-        """SELECT t.*, a.nickname, a.platform, s.path AS asset_path, b.mode AS batch_mode
+        """SELECT t.*, a.nickname, a.platform, s.path AS asset_path, b.mode AS batch_mode, w.url AS work_url, w.state AS work_state, w.review_state, w.review
            FROM tasks t
+           LEFT JOIN works w ON w.account_id=t.account_id AND w.object_id=t.work_id
            JOIN accounts a ON a.id=t.account_id
            LEFT JOIN assets s ON s.id=t.asset_id
            LEFT JOIN batches b ON b.id=t.batch_id

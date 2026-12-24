@@ -31,6 +31,7 @@ const once = (sel, fn) => { const b = $(sel); b.onclick = async () => {
 
 let down = false;
 let lastState = "", drawnAt = 0;
+let wasOn = false, stopping = false; // 队列刚才开着没有；是不是用户自己点的停止
 async function load(idle) { // idle = 定时来看一眼：内容没变就不重画，省电脑（每分钟仍重画一次，更新「几小时后过期」这类字）
   let text;
   try {
@@ -61,8 +62,12 @@ async function load(idle) { // idle = 定时来看一眼：内容没变就不重
   paintQueue();
   $("#workerBadge").classList.toggle("on", !!STATE.worker);
   $("#btnWorker").textContent = STATE.worker ? "停止队列" : "启动队列";
+  $("#btnWorker").hidden = !STATE.worker && !STATE.tasks.some((t) => t.state === "queued"); // 没有要发的就不用管队列
+  if (wasOn && !STATE.worker && !stopping) toast("都处理完了，队列已自动停下");
+  wasOn = !!STATE.worker;
   fillGroupSelect();
   renderBanners();
+  renderMore();
 }
 
 /* ---------- 账号（T10：账号管理页左栏 = 列表，点一下看详情；发布页单独用「选择账号」挑） ---------- */
@@ -102,7 +107,7 @@ const isSph = (a) => platOf(a).code === "sph";
 const fmtNum = (n) => (n == null ? "—" : n >= 10000 ? (n / 10000).toFixed(n >= 100000 ? 0 : 1) + " 万" : String(n));
 const accLabel = (a) => a.nickname + (a.sph_name && a.sph_name !== a.nickname ? `（${a.sph_name}）` : "");
 // 平台图标：取自各平台官网和应用商店，存在本机 web/platforms，不联网加载
-const PLAT_ICON = { sph: "sph.svg", douyin: "douyin.png", kuaishou: "kuaishou.png", xiaohongshu: "xiaohongshu.png" };
+const PLAT_ICON = { sph: "sph.svg", douyin: "douyin.png", kuaishou: "kuaishou.png", xiaohongshu: "xiaohongshu.png", bilibili: "bilibili.svg", weibo: "weibo.svg" };
 const platIcon = (code, cls = "pi") => PLAT_ICON[code] ? `<img class="${cls}" src="/static/platforms/${PLAT_ICON[code]}" alt="" />` : "";
 const platTag = (a) => `<span class="ptag">${platIcon(platOf(a).code)}${esc(platOf(a).name)}</span>`;
 const avatarHtml = (a, cls) => `<div class="avwrap">${avatarBody(a, cls)}${platIcon(platOf(a).code, "pbadge")}</div>`;
@@ -227,7 +232,7 @@ $$("[data-nav]").forEach((b) => (b.onclick = async () => { if (backTab) { await 
 // 把浏览器窗口放到 #backView 的位置。它盖在页面上面，所以有弹窗、菜单压到它时先藏起来
 let placed = "";
 function placeBack() {
-  const run = onRun(), a = STATE.accounts.find((x) => (run ? x.backend?.task : x.id === backTab)), r = $(run ? "#runView" : "#backView").getBoundingClientRect();
+  const run = onRun(), a = run ? runAcc() : STATE.accounts.find((x) => x.id === backTab), r = $(run ? "#runView" : "#backView").getBoundingClientRect();
   const over = $$(".modal.show, #ctxMenu:not([hidden])").some((m) => { const q = m.getBoundingClientRect(); return q.right > r.left && q.left < r.right && q.bottom > r.top && q.top < r.bottom; });
   const show = a?.backend?.docked && r.width > 50 && !over, k = devicePixelRatio;
   const at = show ? [a.id, ...[r.left, r.top, r.width, r.height].map((v) => Math.round(v * k))] : [null];
@@ -336,6 +341,7 @@ function renderAccPick() {
   $("#accPickCount").textContent = selectedAccounts.size
     ? `已选 ${selectedAccounts.size} 个${bad ? `（其中 ${bad} 个未登录，执行时会失败）` : ""}` : "点选要发布的账号";
   renderOverrides(); renderOptions();
+  if (window.renderSched) { renderSched(); renderVersions(); } // more.js 后加载
 }
 // 发布选项：只列出所选账号的平台有的
 // 抖音 / 快手 / 小红书各自的选项：{ douyin: { ai, fit }, … }
@@ -348,7 +354,7 @@ function renderOptions() {
   $$("[data-optp]").forEach((g) => { g.hidden = !ps.some((p) => p.code === g.dataset.optp); });
   const on = [];
   if (sph) {
-    [["#shortTitle", "短标题"], ["#publishAt", "定时"], ["#collection", "合集"], ["#activity", "活动"], ["#location", "位置"], ["#comment", "首条评论"]]
+    [["#shortTitle", "短标题"], ["#collection", "合集"], ["#activity", "活动"], ["#location", "位置"], ["#comment", "首条评论"]]
       .forEach(([s, n]) => { if ($(s).value.trim() && !$(s).disabled) on.push(n); });
     if ($("#original").checked) on.push("声明原创");
     if ($("#asDraft").checked) on.push("只存草稿");
@@ -361,7 +367,7 @@ function renderOptions() {
 ["input", "change"].forEach((t) => $("#optBox").addEventListener(t, () => setTimeout(renderOptions)));
 function renderCover() {
   const v = $("#cover").value.trim();
-  $("#coverInfo").innerHTML = v ? `封面：<b>${esc(v.split(/[\\/]/).pop())}</b>，所有视频共用 <a href="#" id="coverRm">去掉</a>` : "不放就用视频第一帧。勾了「读取同名文件」时，视频旁边的同名图片优先";
+  $("#coverInfo").innerHTML = v ? `封面：<b>${esc(v.split(/[\\/]/).pop())}</b>，所有视频共用 <a href="#" id="coverRm">去掉</a>` : "不放就用「素材库」里给这个视频做的封面，没做过就用视频第一帧。勾了「读取同名文件」时，视频旁边的同名图片优先";
   if (v) $("#coverRm").onclick = (e) => { e.preventDefault(); $("#cover").value = ""; $("#cover").dispatchEvent(new Event("input")); };
 }
 $("#cover").addEventListener("input", renderCover);
@@ -611,8 +617,11 @@ function renderAssets() {
     const grid = grids[dir];
     const el = document.createElement("div");
     el.className = "gi" + (a.missing ? " lost" : "");
-    el.innerHTML = `<button class="rm" title="从素材库去掉（不删原文件）">×</button><div><b>${esc(a.title || "-")}</b></div>
-      ${a.missing ? '<div class="bad">原文件找不到了（被移动、改名或删除）</div>' : ""}<div class="p">${esc(a.path.split(/[\\/]/).pop())}</div>`;
+    el.innerHTML = `<button class="rm" title="从素材库去掉（不删原文件）">×</button>${a.cover ? `<img class="gi-c" src="/api/assets/${a.id}/cover?v=${encodeURIComponent(a.cover)}" alt="封面" onerror="this.remove()" />` : ""}<div><b>${esc(a.title || "-")}</b></div>
+      ${a.missing ? '<div class="bad">原文件找不到了（被移动、改名或删除）</div>' : ""}<div class="p">${esc(a.path.split(/[\\/]/).pop())}</div>
+      ${a.kind === "video" && !a.missing ? `<div class="gi-b"><button class="btn sm" data-cv>${a.cover ? "重做封面" : "做封面"}</button>${a.cover ? '<button class="btn ghost sm" data-cvno>不用封面</button>' : ""}</div>` : ""}`;
+    if (el.querySelector("[data-cv]")) el.querySelector("[data-cv]").onclick = () => openCover(a);
+    if (el.querySelector("[data-cvno]")) el.querySelector("[data-cvno]").onclick = async () => { await apiTry(`/api/assets/${a.id}/cover`, { method: "DELETE" }, "发的时候用平台默认画面"); load(); };
     el.querySelector(".rm").onclick = async () => { if (await apiTry(`/api/assets/${a.id}`, { method: "DELETE" }, "已从素材库去掉，原文件还在")) load(); };
     grid.appendChild(el);
   });
@@ -693,13 +702,13 @@ function publishBody(preview) {
     same_gap: same === null ? null : Math.round(same * 60),
     preview,
     title: $("#title").value,
-    plat_opts: platOpts(),
+    plat_opts: Object.fromEntries(Object.entries(platOpts()).map(([k, o]) => [k, { ...o, ...(verOpts()[k] || {}) }])),
     again: [...again],
     auto: !preview, // 只有在预览页点了确认才会带上
     descr: $("#descr").value,
     topics: $("#topics").value,
     location: only("#location"),
-    publish_at: draft ? "" : only("#publishAt"),
+    publish_at: draft ? "" : $("#publishAt").value.trim(),
     original: sph && $("#original").checked ? 1 : 0,
     short_title: only("#shortTitle"),
     collection: only("#collection"),
@@ -778,8 +787,9 @@ function applyDraft(d) {
   if (!$("#descrPick").value) $("#descrPick").value = "order";
   Object.entries(FORM_CHECKS).forEach(([k, s]) => { $(s).checked = !!p[k]; });
   setPlatOpts(p);
+  $("#publishPick").value = toPick($("#publishAt").value);
   $("#sameGap").value = p.same_gap_min ?? "";
-  $("#publishAt").disabled = $("#comment").disabled = $("#asDraft").checked;
+  $("#publishAt").disabled = $("#publishPick").disabled = $("#comment").disabled = $("#asDraft").checked;
   const accIds = new Set(STATE.accounts.map((a) => a.id));
   const assetIds = new Set(STATE.assets.map((a) => a.id));
   const accs = (p.account_ids || []).filter((i) => accIds.has(i));
@@ -794,7 +804,7 @@ function applyDraft(d) {
   renderCover();
   $("#descr").dispatchEvent(new Event("input"));
   hidePlan();
-  renderAccPick(); renderAssets(); renderOverrides();
+  renderAccPick(); renderAssets(); renderOverrides(); restoreVersions(p.plat_opts); renderSched();
   const lost = (p.account_ids || []).length - accs.length + (p.asset_ids || []).length - assets.length;
   toast(lost ? `已载入「${d.name}」，有 ${lost} 个账号 / 素材已经删掉了，没选上` : `已载入「${d.name}」`);
   go("publish", "batch");
@@ -884,8 +894,8 @@ $("#descr").addEventListener("input", () => {
 // T8：存草稿和定时互斥（视频号规定），勾上草稿就禁用定时框
 $("#asDraft").addEventListener("change", () => {
   const d = $("#asDraft").checked;
-  $("#publishAt").disabled = d;
-  $("#publishAt").title = d ? "存草稿不能设定时" : "由视频号平台到点发出，本机可关机";
+  $("#publishAt").disabled = $("#publishPick").disabled = d;
+  $("#publishAt").title = d ? "存草稿不能设定时" : "到点由平台自己发出，电脑可以关";
   $("#comment").disabled = d; // T16：草稿没发表，不能评论
   hidePlan();
 });
@@ -929,6 +939,7 @@ async function showPlan(fresh) {
       <td>${i + 1}</td><td>${platTag(p)} · ${esc(p.nickname)}</td>
       <td>${esc(p.title)}${p.before ? `<div class="hint warn">${p.again ? "会再发一遍，" : "不发，"}${esc(p.before)}</div>${p.before_id ? `<label class="check"><input type="checkbox" data-again="${p.account_id}:${p.asset_id}"${p.again ? " checked" : ""} /> 仍要再发一遍</label>` : ""}` : ""}</td>
       <td>${howSent(p, r)}</td>
+      <td class="ck-cell">${checkCell(p)}</td>
       <td><div class="full">${esc(p.descr) || '<span class="hint">（空）</span>'}</div>
         <div class="hint">来源：${esc(p.descr_src)}</div>
         ${p.post_title ? `<div class="hint">标题「${esc(p.post_title)}」</div>` : ""}${p.ai ? '<div class="hint">勾 AI 声明</div>' : ""}${p.fit ? '<div class="hint">适配竖屏</div>' : ""}
@@ -946,10 +957,12 @@ async function showPlan(fresh) {
     + (extras.length ? ` · ${extras.join(" · ")}` : "");
   const real = r.plan.filter((p) => !p.duplicate), older = STATE.tasks.filter((t) => t.state === "queued").length;
   const who = (f) => [...new Set(real.filter(f).map((p) => `${p.platform_name} · ${p.nickname}`))].join("、");
-  const mine = who((p) => p.platform === "xiaohongshu"), auto = who((p) => p.platform !== "xiaohongshu");
+  const mine = who((p) => p.platform !== "sph" && !p.one_click), auto = who((p) => p.platform === "sph" || p.one_click);
   $("#planAsk").innerHTML = !real.length ? "" : (auto ? `点确认后，<b>${esc(auto)}</b> 会按上面的内容${r.as_draft ? "存进视频号草稿箱" : "依次自动发出去"}。` : "")
     + (mine ? `<b>${esc(mine)}</b> 填好后停下，你在页面里点最后一下。` : "") + "要扫码、验证或同意声明时会停下叫你。"
     + (older && !STATE.worker ? `<br>队列里还有 ${older} 条以前排的，会一起开始。` : "");
+  const warn = real.reduce((n, p) => n + (p.checks || []).filter((c) => !c.ok && !c.tip).length, 0);
+  if (warn) $("#planAsk").innerHTML += `<br><b class="warn">总检查有 ${warn} 处要注意，看上面的「发布前检查」。</b>`;
   $("#btnPlanOk").textContent = `确认，开始${r.as_draft ? "存" : "发"} ${real.length} 条`;
   $("#btnPlanOk").disabled = $("#btnPlanQueue").disabled = !real.length;
   $("#btnPlanQueue").hidden = !!STATE.worker; // 队列开着时排进去就会发，没有「先排着」
@@ -963,7 +976,7 @@ async function confirmPlan(start) {
   if (!r) return hidePlan();
   hidePlan();
   const n = r.created.length;
-  if (n && start && !STATE.worker) await api("/api/worker/start", { method: "POST" });
+  if (n && start) await api("/api/worker/start", { method: "POST" });
   toast(!n ? (r.note || "未创建任务") : start ? `${n} 条，开始一条一条发` : `已排好 ${n} 条，点右上角「启动队列」就会发`);
   await load();
   go("publish", n ? "run" : "tasks");
@@ -971,9 +984,9 @@ async function confirmPlan(start) {
 once("#btnPlanOk", () => confirmPlan(true));
 once("#btnPlanQueue", () => confirmPlan(false));
 function howSent(p, r) {
-  if (p.platform === "xiaohongshu") return "<b>你点最后一下</b><div class=\"hint\">填好后停下</div>";
-  if (p.platform !== "sph") return "<b>自动发布</b><div class=\"hint\">填全了才发</div>";
-  return `<b>${r.as_draft ? "只存草稿" : "自动发布"}</b>${p.publish_at ? `<div class="hint">定时 ${esc(p.publish_at)}（北京时间）</div>` : ""}${p.original ? '<div class="hint">声明原创，要你点一次同意</div>' : ""}${p.location ? `<div class="hint">位置「${esc(p.location)}」</div>` : ""}`;
+  const at = p.publish_at ? `<div class="hint">定时 ${esc(p.publish_at)}（北京时间）</div>` : "";
+  if (p.platform !== "sph") return (p.one_click ? '<b>自动发布</b><div class="hint">填全了才发</div>' : '<b>你点最后一下</b><div class="hint">填好后停下</div>') + at;
+  return `<b>${r.as_draft ? "只存草稿" : "自动发布"}</b>${at}${p.original ? '<div class="hint">声明原创，要你点一次同意</div>' : ""}${p.location ? `<div class="hint">位置「${esc(p.location)}」</div>` : ""}`;
 }
 
 /* ---------- 正在发布：进度和平台页面都在这一页 ---------- */
@@ -986,11 +999,21 @@ const called = new Set(); // 已经切过去叫过用户的：任务 + 阶段
 let nextAt = 0;
 const PNAME = (code) => (STATE.platforms || []).find((p) => p.code === code)?.name || "";
 const leftSec = () => Math.max(0, Math.ceil((nextAt - Date.now()) / 1000));
-const runningTask = () => STATE.tasks.find((t) => t.running || t.live);
+const runningTask = () => { const on = STATE.tasks.filter((t) => t.running || t.live); return on.find((t) => !needsYou(t)) || on.at(-1); };
+// 几个平台同时开着页面时，下面显示哪一个：用户点过的优先；正在处理的不换走；没人要处理就看正在填的
+let runPick = null, runShown = null;
+function runAcc() {
+  const open = STATE.tasks.filter((t) => (t.running || t.live) && STATE.accounts.find((a) => a.id === t.account_id)?.backend?.task).reverse();
+  const at = (id) => open.find((t) => t.id === id);
+  if (!at(runPick)) runPick = null;
+  const keep = at(runShown), t = at(runPick) || (keep && needsYou(keep) ? keep : open.find(needsYou) || open[0]);
+  runShown = t?.id || null;
+  return t ? STATE.accounts.find((a) => a.id === t.account_id) : STATE.accounts.find((a) => a.backend?.task);
+}
 function paintQueue() {
-  const t = runningTask(), left = leftSec(), more = STATE.tasks.some((x) => x.state === "queued");
-  $("#workerBadge").textContent = !STATE.worker ? "队列已停止" : t ? (needsYou(t) ? `等你处理：${PNAME(t.platform)}` : `正在发${PNAME(t.platform)} ${t.progress ? t.progress.pct + "%" : ""}`)
-    : !more ? "队列开着，没有要发的" : left ? `${left} 秒后发下一条` : "队列开着，排队中";
+  const t = runningTask(), need = STATE.tasks.filter(needsYou), left = leftSec(), more = STATE.tasks.some((x) => x.state === "queued");
+  $("#workerBadge").textContent = !STATE.worker ? (more ? `${STATE.tasks.filter((x) => x.state === "queued").length} 条在排队，还没开始` : "没有要发的") : t ? (needsYou(t) ? `等你处理：${need.length > 1 ? need.length + " 条" : PNAME(t.platform)}` : `正在发${PNAME(t.platform)} ${t.progress ? t.progress.pct + "%" : ""}${need.length ? `，${need.length} 条等你` : ""}`)
+    : !more ? "快做完了" : left ? `${left} 秒后发下一条` : "队列开着，排队中";
   const box = $("#nextLeft");
   if (box) box.textContent = left ? `${left} 秒后` : "马上";
 }
@@ -1011,10 +1034,12 @@ function renderRun() {
   const live = STATE.tasks.filter((t) => t.live || ["queued", "uploading", "transcoding", "ready", "posting"].includes(t.state));
   const batches = new Set((live.length ? live : STATE.tasks.slice(0, 1)).map((t) => t.batch_id));
   const list = STATE.tasks.filter((t) => live.includes(t) || (t.batch_id && batches.has(t.batch_id))).slice(0, 40).reverse();
-  const html = list.map((t) => `<div class="runrow${t.live || t.running ? " now" : ""}">${platIcon(t.platform)}<b>${esc(t.nickname)}</b><span class="f">${esc((t.asset_path || "").split(/[\\/]/).pop())}</span>
+  const a = runAcc(), pages = list.filter((t) => t.live || t.running).length;
+  const html = list.map((t) => `<div class="runrow${(pages > 1 ? t.id === runShown : t.live || t.running) ? " now" : ""}">${platIcon(t.platform)}<b>${esc(t.nickname)}</b><span class="f">${esc((t.asset_path || "").split(/[\\/]/).pop())}</span>
     <span class="state ${t.state}">${taskState(t)}</span><div class="m">${t.live?.message || t.waiting ? esc(t.live?.message || t.waiting) : failBox(t)}${progBar(t)}</div>
-    ${(t.live?.actions || []).map((k) => `<button class="btn sm${k === "publish" ? " primary" : ""}" data-act-task="${t.id}" data-act-kind="${k}">${ACT_NAMES[k]}</button>`).join("")}${t.state === "failed" ? `<button class="btn sm" data-retry="${t.id}">重试</button><button class="btn ghost sm" data-seelog="${t.id}">日志</button>` : ""}${canStop(t) ? `<button class="btn ghost sm" data-stop="${t.id}">${t.live ? "停下" : "取消"}</button>` : ""}</div>`).join("");
+    ${pages > 1 && (t.live || t.running) ? `<button class="btn sm" data-look="${t.id}"${t.id === runShown ? " disabled" : ""}>${t.id === runShown ? "正在看" : "看页面"}</button>` : ""}${(t.live?.actions || []).map((k) => `<button class="btn sm${k === "publish" ? " primary" : ""}" data-act-task="${t.id}" data-act-kind="${k}">${ACT_NAMES[k]}</button>`).join("")}${t.state === "failed" ? `<button class="btn sm" data-retry="${t.id}">重试</button><button class="btn ghost sm" data-seelog="${t.id}">日志</button>` : ""}${canStop(t) ? `<button class="btn ghost sm" data-stop="${t.id}">${t.live ? "停下" : "取消"}</button>` : ""}</div>`).join("");
   $("#runList").innerHTML = html;
+  $$("#runList [data-look]").forEach((b) => (b.onclick = () => { runPick = Number(b.dataset.look); renderRun(); }));
   $$("#runList [data-seelog]").forEach((b) => (b.onclick = () => { go("publish", "tasks"); showLogs(Number(b.dataset.seelog)); }));
   $$("#runList [data-stop]").forEach((b) => (b.onclick = async () => {
     b.disabled = true;
@@ -1022,7 +1047,7 @@ function renderRun() {
     if (r?.skipped.length) tellUser("没有停下", r.skipped[0].reason); else if (r) toast(r.stopping.length ? "正在停，几秒后关掉页面" : "已取消");
     load();
   }));
-  const a = STATE.accounts.find((x) => x.backend?.task), busy = STATE.tasks.some((t) => ["uploading", "transcoding", "ready", "posting"].includes(t.state) || t.live || t.running);
+  const busy = STATE.tasks.some((t) => ["uploading", "transcoding", "ready", "posting"].includes(t.state) || t.live || t.running);
   const next = live.filter((t) => t.state === "queued").at(-1);
   $("#runMsg").innerHTML = a ? (a.backend.docked ? "" : "这个平台的页面开在单独的窗口里，发完会自己关") : busy ? (runningTask()?.state === "done" ? "这条发完了，正在关页面" : "正在打开平台页面，大约半分钟。打开后会显示在这里，不用再点")
     : live.length ? (STATE.worker ? (leftSec() ? `<span>下一条：${esc(PNAME(next?.platform))} · ${esc(next?.nickname || "")}，<b id="nextLeft">${leftSec()} 秒后</b>自动开始。两条之间会随机隔一会</span>` : esc(next?.waiting || "马上开始")) : "队列没启动，点右上角「启动队列」开始发") : `现在没有在发的视频 <a href="#" data-go="publish/batch">去发视频</a>`;
@@ -1050,6 +1075,12 @@ const ACT_ASK = {
 const selectedTasks = new Set(); // T9：每 4 秒重绘表格，勾选状态存在这里
 // T16：首条评论状态
 const COMMENT_STATE = { waiting: "定时作品，到点后补发", running: "评论中…", done: "已评论", failed: "评论失败" };
+// 发完以后：平台上核对到没有、审核怎么样、链接
+function doneBox(t) {
+  if (t.state !== "done" || t.as_draft) return "";
+  if (t.verify === "ok") return `<div class="okbox">${t.work_state === "scheduled" ? "平台上已定好时间" : "平台上已经有这一条"} ${linkBtns(t.work_url)}</div>${reviewText(t)}`;
+  return `<div class="hint${t.verify === "missing" ? " err" : ""}">${t.verify === "missing" ? "发出一小时了，平台的作品列表里还没有它，请到平台看一眼，先不要重发" : "等下次同步作品时到平台上核对"}</div>`;
+}
 function commentCell(t) {
   if (!(t.comment || "").trim()) return "";
   const st = t.comment_state ? COMMENT_STATE[t.comment_state] || t.comment_state : t.state === "done" ? "没评论" : "发表后评论";
@@ -1081,7 +1112,7 @@ function renderTasks() {
       <td>${esc((t.asset_path || "").split(/[\\/]/).pop() || t.title || "")}${t.publish_at ? `<div class="hint">定时 ${esc(t.publish_at)}（北京时间）</div>` : ""}${t.batch_id ? `<div class="hint">批次 #${t.batch_id} · ${MODE_NAMES[t.batch_mode] || t.batch_mode || ""}</div>` : ""}${t.as_draft ? `<div class="hint">只存草稿</div>` : ""}${t.short_title ? `<div class="hint">短标题「${esc(t.short_title)}」</div>` : ""}${commentCell(t)}</td>
       <td><span class="state ${t.state}" title="${t.state}">${taskState(t)}</span></td>
       <td>${t.attempt}</td>
-      <td class="err" style="max-width:220px">${t.live ? `<span class="live">${esc(t.live.message)}</span>` : stuck.has(t.id) ? `<b class="stuck">停着没发：这个账号的后台还开着</b>` : t.waiting ? `<span class="waiting">${esc(t.waiting)}</span>` : failBox(t)}${t.running ? progBar(t) : ""}</td>
+      <td class="err" style="max-width:220px">${t.live ? `<span class="live">${esc(t.live.message)}</span>` : stuck.has(t.id) ? `<b class="stuck">停着没发：这个账号的后台还开着</b>` : t.waiting ? `<span class="waiting">${esc(t.waiting)}</span>` : failBox(t)}${t.running ? progBar(t) : ""}${doneBox(t)}</td>
       <td>
         ${(t.live ? t.live.actions : []).map((k) => `<button class="btn sm${k === "publish" ? " primary" : ""}" data-act-task="${t.id}" data-act-kind="${k}">${ACT_NAMES[k]}</button>`).join(" ")}
         ${stuck.has(t.id) ? `<button class="btn sm primary" data-free="${t.account_id}">关掉后台，接着发</button>` : ""}
@@ -1116,7 +1147,8 @@ function renderTasks() {
     const old = STATE.tasks.find((x) => x.id === Number(b.dataset.retry));
     if (old && (old.error || "").includes("结果未确认")
       && !(await askYes("重试", "上次结果未确认，可能已经发出去了。先到平台的作品列表看一眼，确认没有再重试，不然会重复发。", "确认没发出，重试"))) return;
-    await apiTry(`/api/tasks/${b.dataset.retry}/retry`, { method: "POST" }, "已重新排队");
+    const r = await apiTry(`/api/tasks/${b.dataset.retry}/retry`, { method: "POST" });
+    if (r) toast(r.worker ? "已重新排队，会接着发" : "已重新排队，点右上角「启动队列」就会发");
     load();
   }));
 }
@@ -1153,7 +1185,7 @@ $$("[data-bulk]").forEach((b) => (b.onclick = async () => {
   }
   const name = BULK_NAMES[action];
   if (r.skipped.length) tellUser(`${name}了 ${r.done.length} 条，${r.skipped.length} 条没${name}成`, r.skipped.map((s) => `#${s.id} ${s.reason}`).join("\n"));
-  else toast(r.stopping?.length ? "正在停，几秒后关掉页面" : `${name}了 ${r.done.length} 条`);
+  else toast(r.stopping?.length ? "正在停，几秒后关掉页面" : `${name}了 ${r.done.length} 条${["resume", "resend"].includes(action) && r.done.length && !r.worker ? "，点右上角「启动队列」就会发" : ""}`);
   r.done.forEach((id) => selectedTasks.delete(id));
   load();
 }));
@@ -1168,9 +1200,10 @@ once("#btnWorker", async () => {
   const running = STATE.worker;
   const busy = STATE.tasks.filter((t) => t.live || ["uploading", "transcoding", "posting"].includes(t.state)).length;
   if (running && busy && !(await askYes("停止队列", `有 ${busy} 条任务正在上传或等你发布，现在停会中断它，可能要重新来一遍。`, "停止"))) return;
-  await api(running ? "/api/worker/stop" : "/api/worker/start", { method: "POST" });
-  await load();
-  toast(running ? "队列已停止" : "队列已启动，一条一条执行");
+  stopping = running;
+  const r = await api(running ? "/api/worker/stop" : "/api/worker/start", { method: "POST" });
+  await load(); stopping = false;
+  toast(running ? "队列已停止" : r.hint || "队列已启动，一条一条执行，都做完会自动停");
 });
 
 /* ---------- T13 作品管理（数据来自视频号助手自己加载的作品列表，只读） ---------- */
@@ -1216,7 +1249,7 @@ function renderScope() {
   });
   const cards = scopeAccounts().map((a) => {
     const st = accStatus(a), job = a.works_job || "";
-    const d = !hasWorks(a) ? "暂不支持读取作品" : job && !worksJobDone(job) ? "同步中…" : job.startsWith("error") ? "上次同步失败" : a.synced_at ? `${a.synced_n} 个作品 · ${a.synced_at.slice(5, 16)} 同步` : "还没同步过";
+    const d = !hasWorks(a) ? "暂不支持读取作品" : job && !worksJobDone(job) ? "同步中…" : job.startsWith("error") ? "上次同步失败" : a.synced_at ? `${a.synced_n - a.hidden_n} 个作品${a.hidden_n ? `，另有 ${a.hidden_n} 个私密` : ""} · ${a.synced_at.slice(5, 16)} 同步` : "还没同步过";
     return `<button class="acard${a.id === scopeAcc ? " on" : ""}" data-a="${a.id}" data-ctx-acc="${a.id}">${avatarHtml(a, "avatar sm")}
       <span class="m"><div class="n" title="${esc(accLabel(a))}">${esc(accLabel(a))}</div><div class="d"><span class="dot ${st.cls}"></span> ${platOf(a).name} · ${st.label}</div><div class="d">${d}</div></span></button>`;
   }).join("") || `<div class="hint">${STATE.accounts.length ? "这个分组里还没有账号。在「账号管理」右键账号可以换分组" : "还没有账号，先去「账号管理」添加"}</div>`;
@@ -1235,9 +1268,10 @@ function setScope({ g, p, a }) {
 // 重新拉当前页的数据
 function refreshPage() {
   const [m, s] = (localStorage.getItem("lastView") || "home").split("/");
-  if (m === "works") loadWorks();
+  if (m === "works" && s === "list") loadWorks();
+  loadMore(`${m}/${s}`);
   if (m === "monitor") ({ flow: loadFlows, accmon: loadAccMon, events: loadEvents })[s]?.();
-  if (m === "stats") loadDs();
+  if (m === "stats") { loadDs(); loadBestCard(); }
   if (m === "publish" && s === "taskstats") loadStats();
   if (m === "publish" && s === "drafts") renderDrafts();
 }
@@ -1248,7 +1282,7 @@ function renderWorksAccount() {
   for (const a of STATE.accounts) {
     const prev = worksJobSeen[a.id], now = a.works_job || "";
     if (prev !== undefined && prev !== now && !worksJobDone(prev) && worksJobDone(now)) {
-      toast(`${a.nickname}：${now.startsWith("ok") ? "作品同步完成，" + now.replace(/^ok:\s*/, "") : "作品同步失败：" + now.replace(/^error:\s*/, "")}`);
+      if (!a.works_auto) toast(`${a.nickname}：${now.startsWith("ok") ? "作品同步完成，" + now.replace(/^ok:\s*/, "") : "作品同步失败：" + now.replace(/^error:\s*/, "")}`);
       if (ids.includes(a.id)) refresh = true;
       anyDone = true;
     }
@@ -1267,7 +1301,7 @@ function renderWorksHint() {
   const btn = $("#btnWorksSync"), one = scopeAcc ? all[0] : null;
   const job = (one && one.works_job) || "", running = busy || list.some((a) => a.works_job && !worksJobDone(a.works_job));
   if (!btn.dataset.busy) btn.disabled = !ready.length || running;
-  btn.textContent = running ? "同步中…" : ready.length > 1 ? `同步这 ${ready.length} 个账号` : "同步作品";
+  btn.textContent = running ? "同步中…" : ready.length > 1 ? `马上同步这 ${ready.length} 个账号` : "马上同步";
   const no = [...new Set(all.filter((a) => !hasWorks(a)).map((a) => platOf(a).name))];
   const fails = list.filter((a) => (a.works_job || "").startsWith("error"));
   const parts = list.filter((a) => a.sync_partial);
@@ -1278,7 +1312,7 @@ function renderWorksHint() {
       parts.map((a) => `<span class="warn">${esc(a.nickname)} 只同步到一部分：${esc(a.sync_partial)}</span>`).join("<br>"),
       list.length && !ready.length ? "这些账号还没登录，先去账号管理扫码再同步" : "",
       no.length ? `${no.join("、")}的作品到「账号管理」点账号，在它的后台里看。下面只有${list.length ? "其他账号的" : "空列表"}` : "",
-      ready.length ? "同步会在后台最小化打开平台自己的作品管理页读列表，只读，不改平台上的东西" : ""].filter(Boolean).join("<br>");
+      ready.length ? (STATE.monitor?.on ? '软件开着就会自动同步，不用手动点。视频号约半小时到一小时一次，其他平台约一到两小时一次，刚发完视频会更快。<a href="#" data-go="monitor/accmon">看下次什么时候</a>' : '自动同步关着，只在你点「马上同步」时更新。<a href="#" data-go="settings/notify">去打开</a>') : ""].filter(Boolean).join("<br>");
   if ($("#wkSyncHint").dataset.h !== h) { $("#wkSyncHint").innerHTML = h; $("#wkSyncHint").dataset.h = h; }
 }
 let wkSeq = 0; // 连着点时只认最后一次的结果，免得慢的那次把新的盖掉
@@ -1289,22 +1323,24 @@ async function loadWorks() {
   if (!r || seq !== wkSeq) return;
   const got = can.some((a) => a.synced_at); // 一次都没同步过 = 不知道，不能显示 0
   const s = r.summary, tile = (k, v, sub = "") => `<div class="stat"><div class="k">${k}</div><div class="v">${got ? v : "—"}</div><div class="s">${got ? sub : ""}</div></div>`;
-  $("#wkTiles").innerHTML = tile("作品", s.count, filtered ? "当前筛选" : "不含平台上已没有的")
+  const noFwd = can.length && can.every((a) => (platOf(a).no_counts || []).includes("forwards"));
+  $("#wkTiles").innerHTML = tile("作品", s.count, s.hidden ? `另有 ${s.hidden} 个私密，不算在内` : filtered ? "当前筛选" : "不含平台上已没有的")
     + tile("总播放", fmtNum(s.views), s.count ? `平均 ${fmtNum(Math.round(s.views / s.count))}` : "") + tile("总点赞", fmtNum(s.likes))
-    + tile("总评论", fmtNum(s.comments)) + tile("总转发", fmtNum(s.forwards));
+    + tile("总评论", fmtNum(s.comments)) + tile("总转发", noFwd ? "—" : fmtNum(s.forwards));
   $("#wkBody").innerHTML = r.works.map((w) => {
     const st = w.gone ? `<span class="state cancelled">平台上已没有</span>`
       : `<span class="state ${w.state === "scheduled" ? "queued" : w.state === "disabled" ? "failed" : "done"}">${WORK_STATE[w.state] || esc(w.state)}</span>`;
-    const vis = w.visible_type != null && w.visible_type !== 1 ? `<div class="hint">可能不是公开的</div>` : "";
-    const no = platOf(STATE.accounts.find((a) => a.id === w.account_id) || {}).no_counts || [], num = (k) => (no.includes(k) ? "—" : fmtNum(w[k]));
+    const hid = w.visible_type === 101; // 抖音私密：平台自己也不显示数字
+    const vis = hid ? `<div class="hint">私密，抖音不给数字</div>` : w.visible_type != null && w.visible_type !== 1 ? `<div class="hint">可能不是公开的</div>` : "";
+    const no = platOf(STATE.accounts.find((a) => a.id === w.account_id) || {}).no_counts || [], num = (k) => (hid || no.includes(k) ? "—" : fmtNum(w[k]));
     return `<tr${w.gone ? ' class="dup"' : ""}>
       <td>${w.cover_url ? `<img class="wk-cover" src="${esc(w.cover_url)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="this.remove()" />` : ""}</td>
       <td>${esc(w.nickname)}</td>
       <td class="wk-desc">${w.short_title ? `<b>${esc(w.short_title)}</b>` : ""}<div class="clamp">${esc(w.descr) || '<span class="hint">（无描述）</span>'}</div>
-        <div class="hint">${w.duration ? w.duration + " 秒 · " : ""}首次同步 ${esc(w.first_seen)}</div></td>
-      <td>${st}${vis}</td><td>${esc(w.publish_at || "-")}</td>
-      <td>${fmtNum(w.views)}</td><td>${fmtNum(w.likes)}</td><td>${fmtNum(w.comments)}</td><td>${num("forwards")}</td><td>${num("favs")}</td><td>${num("follows")}</td></tr>`;
-  }).join("") || `<tr><td colspan="11" class="hint">${!can.length ? "这里的账号所在平台暂不支持读取作品" : got ? (filtered ? "没有符合条件的作品" : "平台上没有作品") : "还没同步过，点上面的「同步作品」"}</td></tr>`;
+        <div class="hint">${linkBtns(w.url)}${w.url ? " · " : ""}${w.duration ? w.duration + " 秒 · " : ""}首次同步 ${esc(w.first_seen)}</div></td>
+      <td>${st}${vis}${reviewText(w)}</td><td>${esc(w.publish_at || "-")}</td>
+      <td>${num("views")}</td><td>${num("likes")}</td><td>${num("comments")}</td><td>${num("forwards")}</td><td>${num("favs")}</td><td>${num("follows")}</td></tr>`;
+  }).join("") || `<tr><td colspan="11" class="hint">${!can.length ? "这里的账号所在平台暂不支持读取作品" : got ? (filtered ? "没有符合条件的作品" : "平台上没有作品") : "还没同步过，软件会自动同步，也可以点上面的「马上同步」"}</td></tr>`;
 }
 $("#wkState").onchange = () => loadWorks();
 $("#wkSort").onchange = () => loadWorks();
@@ -1336,7 +1372,7 @@ function renderDsAccounts() {
       + (s.results.map((r) => `${esc(r.nickname)} ${r.ok ? "✓" : "✗"}`).join("、") || "无")
     : done ? `上次同步 ${esc(s.finished_at)}（北京时间）${s.stopped ? "，中途停止" : ""}：`
       + s.results.map((r) => `${esc(r.nickname)}：${r.ok ? "成功" : `<span class="err">${esc(r.result.replace(/^error:\s*/, ""))}</span>`}`).join("；")
-    : "数字来自「作品同步」和扫码 / 保鲜时读到的资料，每个账号每天记一行（北京时间）。想看每天的变化，每天到「作品管理」点一次「同步作品」。";
+    : "数字来自「作品同步」和扫码 / 保鲜时读到的资料，每个账号每天记一行（北京时间）。软件开着会自动同步，每天都有数字。";
   if ($("#dsHint").dataset.h !== h) { $("#dsHint").innerHTML = h; $("#dsHint").dataset.h = h; }
   // 全部同步从进行中变成结束：刷新统计
   if (renderDsAccounts.wasRunning && !running && $("#mod-stats").classList.contains("active")) loadDs();
@@ -1380,7 +1416,7 @@ function drawDsChart() {
   $("#dsDayTable").innerHTML = `<table class="table"><thead><tr><th>日期</th><th>${name}</th></tr></thead><tbody>`
     + days.map((d, i) => vals[i] == null ? "" : `<tr><td>${d}</td><td>${fmtNum(vals[i])}</td></tr>`).reverse().join("") + "</tbody></table>";
   if (vals.every((v) => v == null)) {
-    box.innerHTML = `<div class="empty">还没有${name}数据：先在「作品管理」同步一次</div>`;
+    box.innerHTML = `<div class="empty">还没有${name}数据：软件自动同步过一次就有</div>`;
     return;
   }
   const W = box.clientWidth || 700, H = box.clientHeight || 240, L = 48, R = 56, T = 12, B = 26;
@@ -1429,8 +1465,8 @@ window.addEventListener("resize", () => { if ($("#mod-stats").classList.contains
 $("#btnSyncAllStop").onclick = async () => { await apiTry("/api/works/sync-all/stop", { method: "POST" }); load(); };
 
 /* ---------- T15 数据监控 / 提醒 / 设置 ---------- */
-const EV_KIND = { need_you: "等你处理", offline: "账号掉线", task_failed: "发布失败", comment_failed: "评论失败", hot: "播放上涨", cold: "播放偏低" };
-const EV_CLS = { need_you: "busy", offline: "failed", task_failed: "failed", comment_failed: "failed", hot: "done", cold: "queued" };
+const EV_KIND = { need_you: "等你处理", offline: "账号掉线", task_failed: "发布失败", comment_failed: "评论失败", hot: "数据上涨", cold: "播放偏低", review: "审核和限流", comment: "新评论", daily: "日报" };
+const EV_CLS = { need_you: "busy", offline: "failed", task_failed: "failed", comment_failed: "failed", hot: "done", cold: "queued", review: "failed", comment: "busy", daily: "done" };
 let SETTINGS = null;
 let lastUnread = null;
 function beep() { // WebAudio 短提示音，不带音频文件
@@ -1453,23 +1489,28 @@ function renderMonitorBadge() {
   }
   lastUnread = n;
   const m = STATE.monitor || {};
-  const h = !m.on ? `定时刷新没开：播放流速只在你手动同步作品时更新。<a href="#" data-go="settings/notify">去设置里打开</a>`
-    : m.current ? `定时刷新开着 · 正在同步「${esc(m.current)}」（窗口最小化）`
-    : `定时刷新开着 · 每个账号到点在后台读一次作品列表（<a href="#" data-go="settings/notify">改频率</a>）`;
+  const h = !m.on ? `自动同步关着：数字只在你手动同步时更新。<a href="#" data-go="settings/notify">去打开</a>`
+    : m.current ? `自动同步开着 · 正在同步「${esc(m.current)}」（窗口最小化）`
+    : `自动同步开着 · 软件开着时，每个账号到点在后台读一次（<a href="#" data-go="settings/notify">改频率</a>）。你扫码、看后台、发视频时它会让开`;
   const bn = $("#mnBanner");
   if (bn.dataset.h !== h) { bn.innerHTML = `<div class="hint">${h}</div>`; bn.dataset.h = h; }
 }
 let mnSeq = 0;
+const FLOW = [["views", "播放"], ["likes", "点赞"], ["comments", "评论"], ["forwards", "转发"]];
 async function loadFlows() {
   const seq = ++mnSeq, can = syncable();
   const r = await apiTry(`/api/monitor/flows?${new URLSearchParams({ sort: $("#mnSort").value, account_ids: scopeIds().join(",") })}`);
   if (!r || seq !== mnSeq) return;
+  const got = can.some((a) => a.synced_at), up = (g) => g == null ? "" : g > 0 ? `<span class="up">+${fmtNum(g)}</span>` : g < 0 ? `−${fmtNum(-g)}` : "没变";
+  $("#mnTiles").innerHTML = FLOW.map(([k, n]) => { const t = r.total[k];
+    return `<div class="stat"><div class="k">${n}</div><div class="v">${got && t.now != null ? fmtNum(t.now) : "—"}</div><div class="s">${t.gain == null ? "" : `最近 ${up(t.gain)}`}</div></div>`; }).join("");
+  const cell = (w, k) => (platOf(STATE.accounts.find((a) => a.id === w.account_id) || {}).no_counts || []).includes(k) ? "<td>—</td>"
+    : `<td><b>${fmtNum(w[k])}</b>${w.gains[k] == null ? "" : `<div class="hint">${up(w.gains[k])}${w.gains[k] > 0 ? `，${fmtNum(Math.round(w.rates[k] * 10) / 10)}/小时` : ""}</div>`}</td>`;
   $("#mnFlowBody").innerHTML = r.works.map((w) => `<tr><td>${esc(w.nickname)}</td>
       <td class="wk-desc"><div class="clamp">${esc(w.short_title || w.descr) || '<span class="hint">（无描述）</span>'}</div></td>
-      <td>${esc(w.publish_at || "-")}</td><td>${fmtNum(w.views)}</td>
-      <td>${w.gain == null ? "—" : (w.gain > 0 ? "+" : "") + fmtNum(w.gain) + `<div class="hint">${w.gain_minutes} 分钟内</div>`}</td>
-      <td><b>${w.rate == null ? "—" : fmtNum(Math.round(w.rate))}</b></td><td>${w.samples}</td><td>${esc(w.sampled_at || "-")}</td></tr>`).join("")
-    || `<tr><td colspan="8" class="hint">${!scopeIds().length ? "这里还没有账号" : !can.length ? "这里的账号所在平台暂不支持读取作品数据" : can.some((a) => a.synced_at) ? "没有已发表的作品" : "还没有作品数据。先在「作品管理」同步一次，或在设置里打开定时刷新。"}</td></tr>`;
+      <td>${esc(w.publish_at || "-")}</td>${FLOW.map(([k]) => cell(w, k)).join("")}
+      <td>${esc(w.sampled_at || "-")}<div class="hint">${w.gain_minutes == null ? "再同步一次才能比" : `和 ${w.gain_minutes >= 120 ? Math.round(w.gain_minutes / 60) + " 小时" : w.gain_minutes + " 分钟"}前比`}</div></td></tr>`).join("")
+    || `<tr><td colspan="8" class="hint">${!scopeIds().length ? "这里还没有账号" : !can.length ? "这里的账号所在平台暂不支持读取作品数据" : can.some((a) => a.synced_at) ? "没有已发表的作品" : "还没有作品数据，软件自动同步过一次就有"}</td></tr>`;
 }
 async function loadAccMon() {
   const r = await apiTry("/api/monitor/status");
@@ -1480,8 +1521,8 @@ async function loadAccMon() {
     const st = a.login_state === "ok" ? `<span class="state done">已登录</span>` : a.login_state === "expired" ? `<span class="state failed">需重扫</span>` : `<span class="state paused">未登录</span>`;
     const head = `<tr data-ctx-acc="${a.id}"><td>${platTag(acc)}</td><td>${esc(a.nickname)}</td><td>${st}</td><td>${esc(a.last_check_at || "—")}</td>`;
     if (!a.supported) return head + `<td>—</td><td>—</td><td class="hint">暂不支持读取作品数据</td></tr>`;
-    const nxt = a.login_state !== "ok" ? '<span class="hint">不刷新</span>' : !r.on ? '<span class="hint">定时刷新没开</span>'
-      : r.current === a.nickname ? "正在同步…" : a.occupied ? "窗口开着，跳过" : !a.timed ? '<span class="hint">不定时读，点「同步作品」时才读</span>' : a.next_in_min ? `约 ${a.next_in_min} 分钟后` : (r.skip ? `等待（${esc(r.skip)}）` : "马上");
+    const nxt = a.login_state !== "ok" ? '<span class="hint">不刷新</span>' : !r.on ? '<span class="hint">自动同步关着</span>'
+      : r.current === a.nickname ? "正在同步…" : a.occupied ? "窗口开着，跳过" : a.next_in_min ? `约 ${a.next_in_min} 分钟后` : (r.skip ? `等待（${esc(r.skip)}）` : "马上");
     const res = a.last_result || "";
     return head + `<td>${esc(a.last_sync || "没同步过")}</td>
       <td>${nxt}${a.fresh && a.login_state === "ok" ? '<div class="hint">有新作品，按新作品频率</div>' : ""}</td>
@@ -1493,7 +1534,7 @@ async function loadEvents() {
   if (!r) return;
   $("#evBody").innerHTML = r.events.map((e) => `<tr class="${e.read ? "" : "unread"}"><td>${esc(e.created_at)}</td>
       <td><span class="state ${EV_CLS[e.kind] || ""}">${EV_KIND[e.kind] || esc(e.kind)}</span></td>
-      <td><b>${esc(e.title)}</b><div class="hint">${esc(e.body)}</div>${e.nickname && !e.title.includes(e.nickname) ? `<div class="hint">账号现在叫：${esc(e.nickname)}</div>` : ""}</td>
+      <td><b>${esc(e.title)}</b><div class="hint pre">${esc(e.body)}</div>${e.nickname && !e.title.includes(e.nickname) ? `<div class="hint">账号现在叫：${esc(e.nickname)}</div>` : ""}</td>
       <td class="hint">${e.sent ? esc(e.sent_note) : "发送中…"}</td>
       <td>${e.read ? "" : `<button class="btn ghost sm" data-ev-read="${e.id}">已读</button>`}</td></tr>`).join("")
     || `<tr><td colspan="5" class="hint">没有提醒</td></tr>`;
@@ -1510,9 +1551,10 @@ $("#btnEvReadAll").onclick = async () => { await apiTry("/api/events/read", { me
 // 设置：字段 id → 设置键
 const SET_NUM = { setMinGap: "min_gap", setMaxGap: "max_gap", setKeepalive: "keepalive_hours", setLoginTtl: "login_ttl_hours",
   setMonMin: "monitor_min", setMonMax: "monitor_max", setFreshHours: "fresh_hours", setFreshMin: "fresh_min", setFreshMax: "fresh_max",
-  setHotRate: "hot_rate", setColdHours: "cold_hours", setColdViews: "cold_views" };
+  setHotRate: "hot_rate", setHotLikes: "hot_likes", setHotComments: "hot_comments", setColdHours: "cold_hours", setColdViews: "cold_views" };
 const SET_BOOL = { setNotifyNeed: "notify_need_you", setMonitorOn: "monitor_on", setNotifyOffline: "notify_offline", setNotifyFailed: "notify_task_failed",
-  setNotifyRules: "notify_rules", setToast: "toast_on", setSound: "sound_on", setDirect: "direct_net" };
+  setNotifyRules: "notify_rules", setToast: "toast_on", setSound: "sound_on", setDirect: "direct_net",
+  setNotifyReview: "notify_review", setNotifyComment: "notify_comment", setCommentsOn: "comments_on", setDailyOn: "daily_on" };
 const RUN_KEYS = ["min_gap", "max_gap", "keepalive_hours", "login_ttl_hours"];
 let WH_KINDS = {};
 async function loadSettings() {
@@ -1521,6 +1563,7 @@ async function loadSettings() {
   SETTINGS = r.settings; WH_KINDS = r.webhook_kinds;
   for (const [id, k] of Object.entries(SET_NUM)) { const el = $("#" + id); el.value = SETTINGS[k]; const rg = r.ranges[k]; if (rg) { el.min = rg[0]; el.max = rg[1]; } }
   for (const [id, k] of Object.entries(SET_BOOL)) $("#" + id).checked = !!SETTINGS[k];
+  $("#setDailyAt").value = SETTINGS.daily_at;
   renderBots(r.max_webhooks);
 }
 let botTimer = 0;
@@ -1619,6 +1662,7 @@ function collectSettings(keys) {
   const out = {};
   for (const [id, k] of Object.entries(SET_NUM)) if (keys.includes(k) && $("#" + id).value.trim() !== "") out[k] = Number($("#" + id).value);
   for (const [id, k] of Object.entries(SET_BOOL)) if (keys.includes(k)) out[k] = $("#" + id).checked;
+  if (keys.includes("daily_on") && $("#setDailyAt").value) out.daily_at = $("#setDailyAt").value;
   return out;
 }
 async function saveSettings(keys, hintSel) {
@@ -1672,7 +1716,8 @@ function go(mod, sub) {
   if (mod === "publish" && sub === "taskstats") loadStats();
   // T13：作品数据也不在 /api/state 里
   if (mod === "works" && sub === "list" && STATE.accounts.length) loadWorks();
-  if (mod === "stats") loadDs();
+  if (mod === "stats") { loadDs(); loadBestCard(); }
+  if (STATE.accounts.length) loadMore(`${mod}/${sub}`);
   // T15
   if (mod === "monitor") { ({ flow: loadFlows, accmon: loadAccMon, events: loadEvents })[sub]?.(); }
   if (mod === "settings" && (sub === "run" || sub === "notify" || sub === "bots" || sub === "proxy")) loadSettings();
@@ -1730,6 +1775,10 @@ function renderHome() {
   acc.filter((a) => loginAge(a)?.warn).forEach((a) => todo.push(`<div class="item"><span class="dot busy"></span>
     <span>${platTag(a)}账号「${esc(a.nickname)}」${esc(fmtAge(a))}</span>
     <button class="btn sm" data-home-login="${a.id}">重新扫码</button></div>`));
+  if (STATE.comments_unread) todo.push(`<div class="item"><span class="dot busy"></span><span>有 ${STATE.comments_unread} 条评论还没看</span>
+    <a href="#" class="btn sm" data-go="works/comments">去看看</a></div>`);
+  tasks.filter((t) => t.state === "done" && ["rejected", "limited"].includes(t.review_state)).slice(0, 3).forEach((t) => todo.push(`<div class="item"><span class="dot expired"></span>
+    <span>${platTag(t)} · ${esc(t.nickname)}：${REVIEW[t.review_state]}${t.review ? `，${esc(t.review)}` : ""}</span><a href="#" class="btn sm" data-go="publish/tasks">去看看</a></div>`));
   const failed = cnt("failed");
   if (failed) todo.push(`<div class="item"><span class="dot expired"></span><span>${failed} 条任务失败</span>
     <a href="#" class="btn sm" data-go="publish/tasks:failed">去看看</a></div>`);
@@ -1816,8 +1865,8 @@ function renderBanners() {
     items.push(`<div class="banner stop"><b>有 ${heldBack().length} 条任务停着没发</b><span>${ids.map((id) => platTag(STATE.accounts.find((a) => a.id === id))).join("、")} 的后台还开着，关掉才会发</span>
       <button class="btn primary sm" data-act="free">关掉后台，接着发</button></div>`);
   }
-  const need = STATE.tasks.find(needsYou);
-  if (need && !onRun()) items.push(`<div class="banner stop"><b>${esc(platOf(need).name)} 等你处理</b><span>${esc(need.live.message)}</span><a href="#" class="btn primary sm" data-go="publish/run">去处理</a></div>`);
+  const needs = STATE.tasks.filter(needsYou).reverse(), need = needs[0];
+  if (need && !onRun()) items.push(`<div class="banner stop"><b>${needs.map((t) => esc(platOf(t).name)).join("、")} 等你处理</b><span>${esc(need.live.message)}</span><a href="#" class="btn primary sm" data-go="publish/run">去处理</a></div>`);
   const html = items.join("");
   if (box.dataset.html === html) return; // 没变就不重画，免得正要点的按钮被换掉
   box.innerHTML = box.dataset.html = html;

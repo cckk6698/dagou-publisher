@@ -22,7 +22,7 @@ from pathlib import Path
 
 from playwright.async_api import Locator, Page, Response
 
-from . import comment, config, creator, db, dispatch, dock, platforms, postfields, progress, schedule, session
+from . import comment, config, creator, db, dispatch, dock, platforms, postfields, progress, schedule, session, turn
 from .session import SEL
 from .textutil import has_any_text
 
@@ -109,7 +109,7 @@ async def _human_check(page: Page, tid: int, aid: int) -> bool:
     if not _match(await _popup_text(page), words):
         return False
     await _wait_user(page, tid, aid, words, "视频号要管理员扫码验证，等你处理",
-                     "视频号要管理员本人扫码验证。请在「正在发布」页里，用管理员的微信扫一扫，扫完会自动继续", "没有完成扫码验证")
+                     "视频号要管理员本人扫码验证。请在「正在发布」页里，用管理员的微信扫一扫，扫完会自动继续。二维码过期了就点它一下刷新", "没有完成扫码验证")
     return True
 
 
@@ -126,11 +126,13 @@ async def _wait_user(page: Page, tid: int, aid: int, words: list[str], title: st
                 pass
         loop = asyncio.get_running_loop()
         end = loop.time() + config.WAIT_VERIFY_SEC
-        while _match(await _popup_text(page), words):
-            if loop.time() > end:
-                raise StepError(f"等了 {config.WAIT_VERIFY_SEC // 60} 分钟{late}，窗口已关，没有发出，可以重试")
-            await page.wait_for_timeout(1500)   # 窗口被用户关掉时这里会抛出
-        db.log(tid, "弹窗已消失，接着做")
+        async with turn.away(tid):
+            while _match(await _popup_text(page), words):
+                if loop.time() > end:
+                    raise StepError(f"等了 {config.WAIT_VERIFY_SEC // 60} 分钟{late}，窗口已关，没有发出，可以重试")
+                await page.wait_for_timeout(1500)   # 窗口被用户关掉时这里会抛出
+            VERIFYING.pop(tid, None)
+            db.log(tid, "弹窗已消失，接着做")
         await page.wait_for_timeout(1500)
     finally:
         VERIFYING.pop(tid, None)
@@ -223,6 +225,7 @@ async def run_task(task: dict, dry_run: bool = False) -> dict:
         return {"ok": False, "skipped": True, "error": "用户停下"}
     finally:
         RUNNING.discard(tid)
+        turn.drop(tid)
         _JOBS.pop(tid, None)
         creator.STOPPED.discard(tid)
         VERIFYING.pop(tid, None)
@@ -245,9 +248,11 @@ _JOBS: dict[int, asyncio.Future] = {}
 SPH_STEPS = ["打开平台页面", "上传视频", "放封面、填描述和话题", "设置选项", "检查"]
 UP_WORDS = "上传|传输|已传"            # 页面上哪种百分比才算上传进度
 RUNNING: set[int] = set()          # T9：正在执行的任务 id（server 批量操作据此拒绝）
+MAX_PARKED = 6                    # 最多同时开着几个等用户处理的页面，每个都是一个完整的浏览器
 OTHER_GAP = (5, 15)               # 下一条是别的平台时，中间随机隔这么久（秒）
 MANUAL_OPEN: set[int] = set()      # T11：手动打开了后台窗口的账号 id（队列跳过这些账号的任务）
 RUNNABLE_STATES = {"queued", "ready"}
+LAST: tuple[dict, float] | None = None   # 上一条做完的任务和时间：下一条据此隔一会。队列做完停了、再开也算
 NEXT_AT = 0.0                      # 队列在等账号间隔时，下一条最早几点开始（time.time()）
 
 
@@ -263,17 +268,20 @@ def _held(aid: int) -> str:
 
 def next_at(worker_on: bool) -> int:
     """两条之间随机等的那段几点结束（时间戳，毫秒）；不在等就是 0。界面拿它做倒计时。"""
-    return round(NEXT_AT * 1000) if worker_on and not RUNNING and NEXT_AT > time.time() else 0
+    return round(NEXT_AT * 1000) if worker_on and not RUNNING - turn.PARKED and NEXT_AT > time.time() else 0
 
 
 def why_waiting(tasks: list[dict], worker_on: bool) -> dict[int, str]:
     """排队中的任务各自在等什么，给任务记录看。tasks 是最近的任务。"""
     out, now = {}, time.time()
-    running = next((t for t in tasks if t["id"] in RUNNING), None)
+    running = next((t for t in tasks if t["id"] in RUNNING - turn.PARKED), None)
+    mine = {t["account_id"]: t["id"] for t in tasks if t["id"] in RUNNING}
     ready_at = {r["id"]: (r["last_post_ts"] or 0) + (r["same_gap"] or dispatch.SAME_GAP_DEFAULT_SEC) for r in db.pending_tasks()}
     for t in tasks:
         if t["id"] in RUNNING:   # 轮到了，但平台页面还没开出来（查视频、开浏览器要十几到四十秒）
-            if t["state"] == "queued" and not live(t["id"]):
+            if t["id"] in turn.BACK:
+                out[t["id"]] = "你处理好了，等正在填的那条做完就接着做"
+            elif t["state"] == "queued" and not live(t["id"]):
                 out[t["id"]] = "轮到这条了，正在打开平台页面，大约半分钟"
             continue
         if t["state"] != "queued":
@@ -281,14 +289,16 @@ def why_waiting(tasks: list[dict], worker_on: bool) -> dict[int, str]:
         gap = ready_at.get(t["id"], 0) - now
         if not worker_on:
             why = "队列没启动，点右上角「启动队列」"
-        elif running and running["account_id"] == t["account_id"]:
-            why = f"等 #{running['id']} 做完"
+        elif t["account_id"] in mine:
+            why = f"等同一个账号的 #{mine[t['account_id']]} 做完"
         elif held := _held(t["account_id"]):
             why = held
         elif running:
-            why = f"#{running['id']} 在等你处理，处理完才轮到这条" if (live(running["id"]) or {}).get("phase") in ("ready", "check", "unsure", "verify") else f"等 #{running['id']} 做完"
+            why = f"等 #{running['id']} 做完"
         elif gap > 0:
             why = f"同一个账号两条之间要隔一会，约 {max(1, round(gap / 60))} 分钟后开始"
+        elif len(turn.PARKED) >= MAX_PARKED:
+            why = f"有 {len(turn.PARKED)} 条开着页面等你处理，处理掉一条才会接着发"
         elif NEXT_AT > now:
             why = f"两条任务之间随机等一会，约 {max(1, round(NEXT_AT - now))} 秒后开始下一条"
         else:
@@ -418,6 +428,8 @@ async def _run_task(task: dict, dry_run: bool) -> dict:
                        + (f"，remote_id={result['remote_id']}" if result.get("remote_id") else ""))
                 await page.wait_for_timeout(2000)
                 if (task.get("comment") or "").strip() and not as_draft:
+                    if tid in turn.PARKED:
+                        await turn.take(tid)
                     await _comment_after_post(page, {**task, "remote_id": result.get("remote_id")}, tid)
             else:
                 path = await _snapshot(page, tid, "post_failed")
@@ -1007,9 +1019,10 @@ async def _post_and_read(page: Page, tid: int, task: dict, file_size: int, wait_
         ask = not _json(create_kw) and _match(pop, P.get("verify_text", []))
         if ask and not verifying:   # 平台要扫码 / 验证身份：停下叫用户，别在用户扫到一半时关窗口
             verifying = True
+            turn.park(tid)   # 点过发表了，后面只看结果，不用再拿回来
             deadline = loop.time() + config.WAIT_VERIFY_SEC
             db.log(tid, f"视频号要求验证（{ask}），请在「正在发布」页里自己完成", "warn")
-            VERIFYING[tid] = "已点发表，视频号要管理员本人扫码验证。请在「正在发布」页里用微信扫一扫"
+            VERIFYING[tid] = "已点发表，视频号要管理员本人扫码验证。请在「正在发布」页里用微信扫一扫，二维码过期了就点它一下刷新"
             db.add_event("need_you", "视频号要管理员扫码验证，等你处理", VERIFYING[tid], account_id=task["account_id"])
         elif verifying and not ask:
             verifying = False
@@ -1164,19 +1177,81 @@ def _match_listed(lists: list[dict], task: dict, file_size: int, click_ts: int) 
 
 
 # ---------------- 队列 ----------------
+def _gap_after(task: dict, pending: list[dict]) -> int:
+    """做完 task 之后隔几秒。剩下的都是别的平台：不用等满，还是随机隔一会。"""
+    lo = task.get("gap_min") or config.MIN_GAP_SEC
+    gap = random.randint(lo, max(lo, task.get("gap_max") or config.MAX_GAP_SEC))
+    plat = lambda aid: platforms.of(db.get_account(aid) or {}).code  # noqa: E731
+    if all(plat(t["account_id"]) != plat(task["account_id"]) for t in pending):
+        gap = min(gap, random.randint(*OTHER_GAP))
+    return gap
+
+
 async def worker_loop(poll_sec: int = 5, max_idle_wait: int = 30) -> None:
-    """串行队列：一次只处理一条。
+    """队列：一次只操作一个账号。没有要发的了就自己结束（0.22.0），不用用户点停止。
+
+    0.23.2：某条停下等用户（扫码、验证、点发布）时，页面留着，先做后面的账号，见 turn.py。
 
     T7：挑「账号已过同号间隔」的第一条（dispatch.next_runnable），都没到点就睡到最早那条（最多 max_idle_wait 秒再看，
     期间新加的任务也能被看到）；每条跑完按它所在批次的账号间隔随机等待（无批次用 config 默认 30~120 秒）。
     """
-    global NEXT_AT
     log = __import__("logging").getLogger("sph.worker")
     waiting_logged: set[int] = set()
     held_logged: set[int] = set()
+    jobs: dict[asyncio.Task, dict] = {}     # 没做完的：正在操作的那条，加上开着页面等用户的
+    try:
+        await _loop(jobs, waiting_logged, held_logged, log, poll_sec, max_idle_wait)
+    finally:      # 队列被停：等用户的那些也一起停
+        for j in jobs:
+            j.cancel()
+        if jobs:
+            await asyncio.wait(jobs)
+        for t in jobs.values():
+            turn.drop(t["id"])
+
+
+def _reap(jobs: dict, log) -> bool:
+    """收走做完的。有出错的返回 True。"""
+    global LAST
+    bad = False
+    for j in [j for j in jobs if j.done()]:
+        task = jobs.pop(j)
+        if j.cancelled():
+            continue
+        if e := j.exception():
+            log.error("任务 %s 出错", task["id"], exc_info=e)
+            bad = True
+        elif not j.result().get("skipped"):   # T9：取出后被暂停/取消了，没开浏览器，不用等账号间隔
+            LAST = (task, time.time())
+    return bad
+
+
+async def _loop(jobs: dict, waiting_logged: set, held_logged: set, log, poll_sec: int, max_idle_wait: int) -> None:
+    global NEXT_AT, LAST
     while True:
         try:
-            tasks = db.pending_tasks()
+            if _reap(jobs, log):
+                await asyncio.sleep(poll_sec)
+            busy = {t["id"] for t in jobs.values()}
+            tasks = [t for t in db.pending_tasks() if t["id"] not in busy]
+            if not tasks and not jobs:
+                return
+            if not tasks or turn.owner is not None or turn.BACK or len(jobs) >= MAX_PARKED:
+                await asyncio.wait(jobs, timeout=1) if jobs else await asyncio.sleep(1)
+                continue
+            using = {t["account_id"] for t in jobs.values()}
+            tasks = [t for t in tasks if t["account_id"] not in using]
+            if not tasks:
+                await asyncio.wait(jobs, timeout=1)
+                continue
+            if LAST:
+                gap = _gap_after(LAST[0], tasks)
+                NEXT_AT = LAST[1] + gap
+                if (left := NEXT_AT - time.time()) > 0:
+                    db.log(LAST[0]["id"], f"队列：下一条任务前随机等待 {gap} 秒")
+                    await asyncio.sleep(left)
+                LAST = None
+                continue
             held = {a: why for a in {t["account_id"] for t in tasks} if (why := _held(a))}
             for t in tasks:  # T11：浏览器正被占着的账号先不发，每条只记一次
                 if t["account_id"] in held and t["id"] not in held_logged:
@@ -1194,17 +1269,16 @@ async def worker_loop(poll_sec: int = 5, max_idle_wait: int = 30) -> None:
                     db.log(head["id"], f"队列：同号间隔未到，约 {wait / 60:.1f} 分钟后可发（期间先跑其他账号）")
                 await asyncio.sleep(max(1.0, min(wait, max_idle_wait)))
                 continue
-            if (await run_task(task)).get("skipped"):
-                continue  # T9：取出后被暂停/取消了，没开浏览器，不用等账号间隔
-            gmin = task.get("gap_min") or config.MIN_GAP_SEC
-            gmax = task.get("gap_max") or config.MAX_GAP_SEC
-            gap = random.randint(gmin, max(gmin, gmax))
-            if (nxt := db.pending_tasks()) and all(t["account_id"] != task["account_id"] and platforms.of(db.get_account(t["account_id"]) or {}).code
-                                                   != platforms.of(db.get_account(task["account_id"]) or {}).code for t in nxt):
-                gap = min(gap, random.randint(*OTHER_GAP))   # 剩下的都是别的平台：不用等满，还是随机隔一会
-            NEXT_AT = time.time() + gap
-            db.log(task["id"], f"队列：下一条任务前随机等待 {gap} 秒")
-            await asyncio.sleep(gap)
+            await turn.take(task["id"])
+            job = asyncio.create_task(run_task(task))
+            jobs[job] = task
+            while not job.done() and turn.owner == task["id"]:
+                await asyncio.wait({job}, timeout=1)
+            if job.done():
+                turn.drop(task["id"])
+            else:
+                db.log(task["id"], "停下等你处理，页面留着，先做后面的账号")
+                LAST = (task, time.time())
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001

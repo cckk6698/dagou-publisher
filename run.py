@@ -278,6 +278,17 @@ class _Api:
         """账号后台显示在页面的哪个位置（像素）；aid 为空 = 都藏起来。"""
         dock.place(aid, int(x), int(y), int(w), int(h))
 
+    def open_link(self, url: str) -> None:
+        """用电脑的默认浏览器打开作品链接。只开这几个平台的网址。"""
+        import webbrowser
+        from urllib.parse import urlparse
+
+        from app import platforms
+
+        u = urlparse(str(url))
+        if u.scheme == "https" and u.hostname in {urlparse(p.link).hostname for p in platforms.PLATFORMS.values() if p.link}:
+            webbrowser.open(url)
+
     def restart(self) -> None:
         """关掉再自己打开（搬数据用）。有任务在传时会先问。"""
         global RESTART

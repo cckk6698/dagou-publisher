@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import re
 
-from .platforms import Platform
+from . import postfields
+from .platforms import SPH, Platform
 
 BANNED = ("悬赏", "赏金", "赚钱", "赚零花", "日结", "秒提现", "零门槛", "结算", "报酬")
 ABSOLUTE = re.compile(r"国家级|世界级|全网最|全国最|史上最|最便宜|最低价|最好用|第一品牌|全网第一|销量第一|顶级|百分百|100%|绝对有效|稳赚|保本")
@@ -20,6 +21,35 @@ def split_tags(text: str) -> list[str]:
         if item and item not in tags:
             tags.append(item)
     return tags
+
+
+def risky(text: str) -> list[str]:
+    """容易被限流、删除的词，按出现的原样返回。"""
+    packed = "".join(c for c in text if c.isalnum())
+    hits = [w for w in BANNED if w in text or w in packed] + ABSOLUTE.findall(text) + [m[0] for m in CONTACT.finditer(text)]
+    return list(dict.fromkeys(hits))
+
+
+def short_title(title: str) -> str:
+    """从标题里取一段当视频号短标题（6~16 字，只能有几种标点）。取不出合规的就不填。"""
+    s = re.sub(r"[，,、。；;！!~～|｜\-—_/·…\s]+", " ", title or "").strip()
+    s = "".join(c for c in s if postfields.check_short_title(c * postfields.SHORT_MIN) is None or c == " ")
+    while s and postfields._weight(s) > postfields.SHORT_MAX:
+        cut = s.rstrip().rfind(" ")
+        s = s[:cut] if cut >= postfields.SHORT_MIN else s[:-1]
+    s = s.strip()
+    return s if s and postfields.check_short_title(s) is None else ""
+
+
+def version(p: Platform, title: str, descr: str, topics: str) -> dict:
+    """一份文案改成这个平台的版本，给用户看和改。按规则改字数、标题位置、话题个数和写法，不改写句子。"""
+    title = (title or "").strip()
+    if p.code == SPH:
+        tags, st = split_tags(topics), short_title(title)
+        return {"title": st, "descr": (descr or "").strip() or title, "topics": " ".join("#" + t for t in tags), "errors": [],
+                "notes": [f"标题变成短标题「{st}」" if st else "标题太短或有不能用的符号，短标题留空"] if title else []}
+    c = adapt(p, title, descr, topics)
+    return {"title": c["title"], "descr": c["descr"], "topics": " ".join("#" + t for t in c["tags"]), "errors": c["errors"], "notes": c["notes"]}
 
 
 def shorten(text: str, limit: int, least: int = 6) -> str:
@@ -52,15 +82,17 @@ def adapt(p: Platform, title: str, descr: str, topics: str) -> dict:
     if words := sorted(set(ABSOLUTE.findall(everything))):
         notes.append("有绝对化用词：" + "、".join(words))
 
-    line = " ".join("#" + t for t in tags)
+    line = " ".join(p.tag_style.format(t) for t in tags) if p.tag_style else ""   # 有单独标签栏的不占描述字数
     if p.title_max:
         out_title, text = shorten(title, p.title_max), descr
         if out_title != title:
             notes.append(f"标题超过 {p.title_max} 字，已缩短")
     else:
         out_title, text = "", f"{title}\n{descr}".strip()
+        if title and descr.startswith(title):
+            text = descr           # 已经是改好的版本，别再加一遍标题
         notes.append(f"{p.name}没有标题栏，标题放在描述第一行")
-    body = shorten(text, p.descr_max - len(line) - 1)  # 话题和描述在同一个输入框里，一起算字数
+    body = shorten(text, p.descr_max - (len(line) + 1 if line else 0))  # 话题和描述在同一个输入框里，一起算字数
     if body != text:
         notes.append(f"描述加话题超过 {p.descr_max} 字，描述已缩短")
     if len(tags) < len(everything_tags):
