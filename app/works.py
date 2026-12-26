@@ -20,7 +20,7 @@ import logging
 import re
 import time
 from typing import Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -226,7 +226,7 @@ def bili_page(d: dict) -> tuple[list[dict], int | None, bool | None]:
 
 
 def bili_item(it: dict) -> dict | None:
-    """字段按公开资料写的，还没在真实账号上核对。state < 0 = 没通过或审核中，说明在 state_desc / reject_reason。"""
+    """2026-12-26 在真实账号上核对过已发布的；没通过、审核中的还没遇到。state < 0 = 没通过或审核中，说明在 state_desc / reject_reason。"""
     a, st = it.get("Archive") or {}, it.get("stat") or {}
     if not a.get("bvid"):
         return None
@@ -240,7 +240,31 @@ def bili_item(it: dict) -> dict | None:
                 forwards=_int(st.get("share")), favs=_int(st.get("favorite")))
 
 
-READERS: dict[str, tuple[Callable, Callable]] = {"bilibili": (bili_page, bili_item), "douyin": (dy_page, dy_item), "kuaishou": (ks_page, ks_item), "xiaohongshu": (xhs_page, xhs_item)}
+def wb_page(body) -> tuple[list, int | None, bool]:
+    if not isinstance(body, dict) or _int(body.get("ok")) != 1:
+        raise SyncError("微博没有给出作品列表，过一会再同步")
+    items = _list(body.get("data"), "list")
+    return items, None, bool(body["data"].get("since_id"))   # total 把不带视频的微博也算上了，不用
+
+
+def wb_item(it: dict) -> dict | None:
+    """自己主页的微博里带视频的。2026-12-26 在真实账号上看过。微博网页只给阅读数，没有播放数，播放一栏放阅读数。"""
+    pi = it.get("page_info") or {}
+    if pi.get("object_type") != "video" or not it.get("mblogid") or it.get("retweeted_status"):
+        return None
+    m = pi.get("media_info") or {}
+    try:
+        at = _ts(int(datetime.datetime.strptime(it.get("created_at") or "", "%a %b %d %H:%M:%S %z %Y").timestamp()))
+    except ValueError:
+        at = None
+    uid = (it.get("user") or {}).get("idstr") or ""
+    return _row(it["mblogid"], url=f"https://weibo.com/{uid}/{it['mblogid']}" if uid else "", descr=(it.get("text_raw") or m.get("next_title") or "").strip(),
+                short_title=(m.get("video_title") or m.get("kol_title") or "").strip(), cover_url=pi.get("page_pic") or "", duration=_int(m.get("duration")) or None,
+                created_at=at, publish_at=at, visible_type=1, views=_int(it.get("reads_count")), likes=_int(it.get("attitudes_count")),
+                comments=_int(it.get("comments_count")), forwards=_int(it.get("reposts_count")))
+
+
+READERS: dict[str, tuple[Callable, Callable]] = {"weibo": (wb_page, wb_item), "bilibili": (bili_page, bili_item), "douyin": (dy_page, dy_item), "kuaishou": (ks_page, ks_item), "xiaohongshu": (xhs_page, xhs_item)}
 
 
 async def read_other(page: Page, code: str, report: Callable[[str], None] | None = None) -> dict:
@@ -262,6 +286,10 @@ async def read_other(page: Page, code: str, report: Callable[[str], None] | None
     try:
         try:
             await page.goto(W["list_url"], wait_until="domcontentloaded")
+            if "mine" in W and not await _to_mine(page, W["mine"]):   # 微博：列表在自己的主页上，从顶上的头像进去
+                if await gone():
+                    raise NeedLogin("登录已失效，请先在账号管理里重新扫码")
+                raise SyncError(f"没找到{p.name}自己主页的入口，过一会再同步；一直不行就是平台改版了")
         except PlaywrightError as e:
             raise SyncError(f"打不开{p.name}的作品管理页，看看网络") from e
         for n in range(MAX_PAGES):
@@ -302,6 +330,46 @@ async def read_other(page: Page, code: str, report: Callable[[str], None] | None
     finally:
         page.remove_listener("response", on_resp)
     return {"rows": list(rows.values()), "total": total, "complete": complete, "note": note}
+
+
+async def _to_mine(page: Page, css: str) -> bool:
+    try:
+        href = await page.locator(css).first.get_attribute("href", timeout=OTHER_WAIT_SEC * 1000)
+    except PlaywrightError:
+        return False
+    await page.goto(urljoin(page.url, href or ""), wait_until="domcontentloaded")
+    return True
+
+
+LOOK = True              # 测试里关掉
+LOOK_WAITS = (2, 20)     # 发完隔几秒去看作品列表；第一次没有，再看一次
+
+
+async def look(page: Page, acc: dict, tid: int) -> bool:
+    """发完马上在同一个窗口里读一次作品列表，核对这一条在不在。读不到不算错，monitor 过一会再查。
+    结果写进任务：找到 = 已核对；原来标「结果未确认」的改成已完成（见 verify.after_sync）。"""
+    from . import monitor, verify
+
+    p = platforms.of(acc)
+    if not LOOK or "works" not in p.supports:
+        return False
+    for n, sec in enumerate(LOOK_WAITS):
+        try:
+            await page.wait_for_timeout(sec * 1000)
+            if not n:
+                db.log(tid, f"正在到{p.name}的作品列表里核对有没有发出去")
+            res = await asyncio.wait_for(read_works(page) if p.code == platforms.SPH else read_other(page, p.code), 90)
+            db.save_works(acc["id"], res["rows"], res["total"], res["complete"], res["note"])
+            monitor.mark_tried(acc["id"])
+            verify.after_sync(acc["id"], res["complete"])
+        except (PlaywrightError, SyncError, asyncio.TimeoutError) as e:
+            log.warning("发完没读到作品列表 任务=%s：%s", tid, str(e)[:200])
+            db.log(tid, "这次没读到作品列表，过一会自动再查")
+            return False
+        if (db.get_task(tid) or {}).get("work_id"):
+            return True
+    db.log(tid, "作品列表里暂时还没有这一条，可能平台还在处理，过一会自动再查")
+    return False
 
 
 async def _scroll_more(page: Page, q: asyncio.Queue) -> bool:

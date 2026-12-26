@@ -318,7 +318,9 @@ def test_sph_verify_at_open(tmpdb, monkeypatch):  # noqa: F811
 
 
 def test_sph_original_dialog(tmpdb, monkeypatch):  # noqa: F811
-    """真实页面见过：勾「声明原创」弹《原创声明须知》。软件不代点同意，等用户点完接着做；点取消就不带原创。"""
+    """自动点「声明原创」没点成时：等用户点完接着做；点取消就不带原创。自动点成的见 test_v244。"""
+    async def cannot(*a): return False
+    monkeypatch.setattr(publisher, "_agree_original", cannot)
     st = {}
 
     class Box:

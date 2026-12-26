@@ -62,10 +62,10 @@ def test_explain_plain_words(err, why, todo):
 
 def test_explain_unsure_never_says_not_sent():
     r = progress.explain(T(f"{db.UNCONFIRMED_MARK}（可能已经发出，请先到抖音作品列表核对）：队列被停止，窗口已关"))
-    assert "不确定" in r["sent"] and "作品列表" in r["todo"]
+    assert r["unsure"] and "没有发出去" not in r["sent"] and "作品列表" in r["todo"]
     r = progress.explain(T(f"{db.UNCONFIRMED_MARK}（软件没有点过发布，多半没发出，重试前先到抖音作品列表看一眼）：队列被停止，窗口已关"))
     assert "多半没" in r["sent"] and "关掉" in r["why"] and "作品列表" in r["todo"]
-    assert "不确定" in progress.explain(T(f"{db.UNCONFIRMED_MARK}：可能已经发出，请先到快手作品列表核对，再决定要不要重试"))["sent"]
+    assert "没有发出去" not in progress.explain(T(f"{db.UNCONFIRMED_MARK}：可能已经发出，请先到快手作品列表核对，再决定要不要重试"))["sent"]
     assert progress.explain(T("", "done")) is None
 
 

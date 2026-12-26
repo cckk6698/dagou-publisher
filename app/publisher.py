@@ -22,7 +22,7 @@ from pathlib import Path
 
 from playwright.async_api import Locator, Page, Response
 
-from . import comment, config, creator, db, dispatch, dock, platforms, postfields, progress, schedule, session, turn
+from . import comment, config, creator, db, dispatch, dock, platforms, postfields, progress, schedule, session, turn, works
 from .session import SEL
 from .textutil import has_any_text
 
@@ -169,12 +169,14 @@ async def _snapshot(page: Page, tid: int, tag: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def _shot_on_fail(ctx, tid: int):
+async def _shot_on_fail(ctx, tid: int, mine: dict | None = None):
     """某一步失败时，趁浏览器还没关先截图。以前是关了才截，文件夹一直是空的。"""
     try:
         yield
-    except StepError:
-        if ctx.pages:
+    except BaseException as e:
+        if mine is not None:   # 出了这个 with 浏览器一定是关着的，是不是用户关的只有现在看得出来
+            mine["shut"] = not ctx.pages or ctx.pages[0].is_closed()
+        if isinstance(e, StepError) and ctx.pages:
             db.log(tid, f"失败截图：{await _snapshot(ctx.pages[0], tid, 'step_failed')}", "warn")
         raise
 
@@ -361,10 +363,26 @@ async def _run_task(task: dict, dry_run: bool) -> dict:
     db.bump_attempt(tid)  # 每执行一次 +1，状态迁移不再计数（缺陷 #1）
     db.log(tid, f"开始执行，账号={account['nickname']}{'（只存草稿）' if as_draft else ''}{'（演练，不发表）' if dry_run else ''}")
     page: Page | None = None
+    mine = {"up": False, "left": False, "shut": False}   # shut = 出错时窗口已经被关掉； up = 视频传完、页面能发表了；left = 还没轮到软件点，页面就去了作品列表
+
+    def moved(frame) -> None:
+        if mine["up"] and frame.parent_frame is None and any(k in frame.url for k in P["list_url_keyword"]):
+            mine["left"] = True
+
+    def by_user() -> dict | None:
+        """软件还没点发表，页面却跳到了作品列表或被关掉：多半是用户在页面里自己点了发表，绝不能说没发出去。"""
+        if not mine["up"] or db.get_task(tid)["state"] == "posting" or not (mine["left"] or mine["shut"]):
+            return None
+        msg = f"{db.UNCONFIRMED_MARK}：" + ("你可能在页面里自己点了发表，视频号已经跳到作品列表" if mine["left"] else "页面在发表前被关掉了，如果你自己点过发表，它可能已经发出去了")
+        db.set_task_state(tid, "failed", msg)
+        db.log(tid, msg + "。软件还没填完，AI 标注这些选项可能没选上，请到视频号里看一眼", "warn")
+        db.mark_account_posting(account["id"], time.time())
+        return {"ok": False, "error": msg}
     progress.begin(tid, SPH_STEPS)
     try:
-        async with session.task_window(account) as ctx, _shot_on_fail(ctx, tid):
+        async with session.task_window(account) as ctx, _shot_on_fail(ctx, tid, mine):
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            page.on("framenavigated", moved)
 
             # 1) 打开发表页 + 登录态
             try:
@@ -397,6 +415,7 @@ async def _run_task(task: dict, dry_run: bool) -> dict:
             # 3) 等上传/转码完成：发表按钮去掉 disabled class
             db.set_task_state(tid, "transcoding")
             await _wait_transcoded(page, tid, account["id"])
+            mine["up"] = True
 
             # 4) 填表
             db.set_task_state(tid, "ready")
@@ -435,24 +454,31 @@ async def _run_task(task: dict, dry_run: bool) -> dict:
                 path = await _snapshot(page, tid, "post_failed")
                 db.set_task_state(tid, "failed", result["error"])
                 db.log(tid, f"{'存草稿' if as_draft else '发表'}失败：{result['error']}（截图 {path}）", "error")
+            if not as_draft and (result["ok"] or db.UNCONFIRMED_MARK in result["error"]):
+                if await works.look(page, account, tid) and not result["ok"]:
+                    return {"ok": True, "evidence": "作品列表里有这一条"}
             return result
 
     except StepError as e:
+        if r := by_user():
+            return r
         msg = _fail_text(tid, str(e))
         db.set_task_state(tid, "failed", msg)
         db.log(tid, msg, "error")
         return {"ok": False, "error": msg}
     except asyncio.CancelledError:
-        if tid not in creator.STOPPED:
+        if tid not in creator.STOPPED and db.get_task(tid)["state"] not in ("done", "failed"):   # 已经有结果的不改
             msg = _fail_text(tid, "队列被停止，窗口已关，没有发出，可以重试")
             db.set_task_state(tid, "failed", msg)
             db.log(tid, msg, "error")
         raise
     except Exception as e:  # noqa: BLE001
+        if r := by_user():
+            return r
         msg = f"{type(e).__name__}: {e}"
         if isinstance(e, session.ProfileBusyError):
             msg = str(e)
-        elif page is not None and page.is_closed():
+        elif mine["shut"]:
             msg = "视频号的浏览器窗口被关掉了"
         msg = _fail_text(tid, msg)
         db.set_task_state(tid, "failed", msg[:300])
@@ -826,17 +852,57 @@ async def _set_ai_mark(page: Page, tid: int) -> None:
     box = await _first_css(page, P["mark_select"], wait_ms=3000)
     if box is None:
         raise StepError("找不到「视频标注」，AI 声明没有选上")
-    await box.click()
-    await page.wait_for_timeout(1000)
-    opt = await _first_css(page, P["mark_ai_option"], wait_ms=3000)
-    if opt is None:
-        raise StepError("「视频标注」里没有「含AI生成内容」这一项，AI 声明没有选上")
-    await opt.click()
-    await page.wait_for_timeout(800)
-    now = " ".join((await box.inner_text()).split())
-    if now != P["mark_ai_text"][0]:   # 收起后框里只剩选中的那一项
-        raise StepError(f"AI 声明没有选上，页面显示「{now[:40]}」")
+    now = ""
+    for i in range(3):   # 2026-12-26 真实遇到点了没选上：读回来不对就再选一次
+        opt = await _first_css(page, P["mark_ai_option"])
+        if opt is None or not await opt.is_visible():   # 已经展开着就别再点，再点会收起来
+            await box.click()
+            await page.wait_for_timeout(1000)
+            opt = await _first_css(page, P["mark_ai_option"], wait_ms=3000)
+        if opt is None:
+            raise StepError("「视频标注」里没有「含AI生成内容」这一项，AI 声明没有选上")
+        try:
+            await opt.click(timeout=5000)
+        except Exception as e:  # noqa: BLE001
+            if page.is_closed():
+                raise
+            db.log(tid, f"「视频标注」第 {i + 1} 次没点到：{type(e).__name__}")
+        await page.wait_for_timeout(1200)
+        now = " ".join((await box.inner_text()).split())
+        if now == P["mark_ai_text"][0]:   # 收起后框里只剩选中的那一项
+            break
+        db.log(tid, f"「视频标注」第 {i + 1} 次没选上，页面显示「{now[:40]}」")
+    else:
+        raise StepError(f"「视频标注」试了 3 次都没选上「含AI生成内容」，页面显示「{now[:40]}」")
     db.log(tid, f"视频标注已选「{now}」")
+
+
+async def _agree_original(page: Page, tid: int) -> bool:
+    """「原创权益」弹窗：勾同意、点「声明原创」。用户 2026-12-26 明确要求代点，只用于自己勾了「声明原创」的视频。
+    和见过的样子不一样、或按钮不亮，就返回 False，照旧停下等用户。"""
+    dialog = await _first_css(page, P["dialog_css"][:1])
+    if dialog is None:
+        return False
+    try:
+        agree, go = dialog.locator(P["original_agree"]), dialog.locator(P["original_go"])
+        if await agree.count() != 1 or await go.count() != 1 or (await go.inner_text()).strip() != P["original_text"][0]:
+            return False
+        if not await _box_on(dialog.locator(P["original_agree_box"])):
+            await agree.click(timeout=5000)
+            await page.wait_for_timeout(700)
+        if P["submit_disabled_class"] in (await go.get_attribute("class") or ""):
+            return False
+        await go.click(timeout=5000)
+        for _ in range(10):
+            await page.wait_for_timeout(500)
+            if not _match(await _popup_text(page), P["original_dialog_text"]):
+                db.log(tid, "已按你的设置同意《原创声明须知》和《使用条款》，点了「声明原创」")
+                return True
+    except Exception as e:  # noqa: BLE001
+        if page.is_closed():
+            raise
+        db.log(tid, f"自动点「声明原创」没成功（{type(e).__name__}），改为等你点", "warn")
+    return False
 
 
 async def _set_original(page: Page, want: bool, tid: int, aid: int = 0) -> None:
@@ -854,10 +920,11 @@ async def _set_original(page: Page, want: bool, tid: int, aid: int = 0) -> None:
     await page.wait_for_timeout(1000)
     pop = await _popup_text(page)
     if want and _match(pop, P["original_dialog_text"]):
-        # 2026-12-22 真实页面见过：要勾「我已阅读并同意《原创声明须知》」。同意条款只能由用户本人点
-        await _wait_user(page, tid, aid, P["original_dialog_text"], "视频号要你确认原创声明，等你处理",
-                         "你勾了「声明原创」，视频号要你本人同意它的《原创声明须知》。请在「正在发布」页里看一遍：同意就勾上，再点「声明原创」；"
-                         "不想声明就点「取消」，会不带原创接着发", "没有确认原创声明")
+        # 2026-12-22 真实页面见过：要勾「我已阅读并同意《原创声明须知》」
+        if not await _agree_original(page, tid):
+            await _wait_user(page, tid, aid, P["original_dialog_text"], "视频号要你确认原创声明，等你处理",
+                             "你勾了「声明原创」，但软件没能自动点成。请在「正在发布」页里看一遍：同意就勾上，再点「声明原创」；"
+                             "不想声明就点「取消」，会不带原创接着发。之后软件还要选 AI 标注，会自动发表，请不要自己点「发表」", "没有确认原创声明")
         if not await _box_on(box):
             db.log(tid, "你没有声明原创，按不带原创接着发", "warn")
             return

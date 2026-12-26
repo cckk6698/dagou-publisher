@@ -41,7 +41,15 @@ def defaults() -> dict:
         "daily_on": True, "daily_at": "21:00",   # 每日日报，北京时间
         "direct_net": True,     # 平台页面直接走网线，不经过代理软件，见 direct.py
         "toast_on": True, "sound_on": True, "webhooks": [],
+        "category_first": "life",   # B 站分区、微博分类先选哪一类，见 CATEGORY_ORDER
     }
+
+
+CATEGORY_ORDER = {"life": ("生活", "科普", "知识"), "know": ("科普", "知识", "生活")}
+
+
+def categories() -> tuple[str, ...]:
+    return CATEGORY_ORDER.get(get_all()["category_first"], CATEGORY_ORDER["life"])
 
 
 # 数字项的范围：(最小, 最大)。监控频率的下限按功能对照第 24 项：每号不低于 30 分钟、新作品不低于 10 分钟
@@ -145,6 +153,11 @@ def validate(changes: dict) -> tuple[dict, list[str]]:
             errs.append(f"未知设置项 {k}")
         elif k in BOOLS:
             out[k] = bool(v)
+        elif k == "category_first":
+            if v not in CATEGORY_ORDER:
+                errs.append("分类只能选「生活优先」或「知识优先」")
+                continue
+            out[k] = v
         elif k == "daily_at":
             if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(v)):
                 errs.append("日报时间要写成 21:00 这样")

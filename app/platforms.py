@@ -52,17 +52,17 @@ _ALL = [
     Platform("kuaishou", "快手", "https://cp.kuaishou.com/article/publish/video",
              "https://cp.kuaishou.com/article/publish/video", 0, 500, 4, True, supports=frozenset({"title", "ai", "works", "schedule", "comments"}), no_counts=("forwards", "favs", "follows"),
              sched=(60, 12), link="https://www.kuaishou.com/short-video/{id}", max_sec=1800, max_gb=12),
-    # 小红书对程序代发查得最严，最后一步只能由用户在平台页面里点
+    # 小红书对程序代发查得最严，封号风险比别的平台高。0.24.4 起按用户的要求也自动发
     Platform("xiaohongshu", "小红书", "https://creator.xiaohongshu.com/publish/publish?from=homepage&target=video",
-             "https://creator.xiaohongshu.com/publish/publish?from=homepage&target=video", 20, 1000, 10, False,
-             supports=frozenset({"title", "ai", "works", "schedule"}), no_counts=("follows",),
+             "https://creator.xiaohongshu.com/publish/publish?from=homepage&target=video", 20, 1000, 10, True,
+             supports=frozenset({"title", "ai", "works", "schedule", "original"}), no_counts=("follows",),
              sched=(60, 14), link="https://www.xiaohongshu.com/explore/{id}", max_sec=3600, max_gb=20),
-    # 2026-12-24 在真实账号上填到了发布前：只填，不替用户点最后一下
+    # 0.24.3 起也自动发（用户要的）：分区 / 分类按设置里的先后选，选不上或 AI 声明没勾成就停下，见 creator.choose_category
     Platform("bilibili", "B 站", "https://member.bilibili.com/platform/upload/video/frame",
-             "https://member.bilibili.com/platform/upload/video/frame", 80, 2000, 10, False, supports=frozenset({"title", "ai", "works", "schedule"}), sched=(5, 15), sched_step=5, todo="分区对不对，「创作声明」选了没有",
+             "https://member.bilibili.com/platform/upload/video/frame", 80, 2000, 10, True, supports=frozenset({"title", "ai", "works", "schedule"}), sched=(5, 15), sched_step=5,
              link="https://www.bilibili.com/video/{id}", cover=(1440, 1080), tag_style="", max_sec=36000, max_gb=16),
-    Platform("weibo", "微博", "https://weibo.com/upload/channel", "https://weibo.com/upload/channel", 30, 2000, 5, False,
-             supports=frozenset({"title", "ai"}), todo="「类型」（原创、二创还是转载）和「分类」", login_url="https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2Fupload%2Fchannel",
+    Platform("weibo", "微博", "https://weibo.com/upload/channel", "https://weibo.com/upload/channel", 30, 2000, 5, True,
+             supports=frozenset({"title", "ai", "works"}), no_counts=("favs", "follows"), login_url="https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2Fupload%2Fchannel",
              cover=(1080, 1440), tag_style="#{}#", max_sec=36000, max_gb=15),
 ]
 PLATFORMS: dict[str, Platform] = {p.code: p for p in _ALL}

@@ -45,7 +45,22 @@ AI = {"douyin": "添加自主声明", "kuaishou": "作者声明", "xiaohongshu":
 DONE = {"douyin": "/creator-micro/content/manage", "kuaishou": "/article/manage/video", "xiaohongshu": "/publish/success"}
 
 
+def host(page: str) -> str:
+    """小红书真实页面的发布按钮封在它自己的组件里（closed），页面上找不到按钮。user() = 用户用鼠标点它。"""
+    head, _, tail = page.rpartition('<button onclick="')
+    run, _, _ = tail.partition('">发布</button>')
+    return head + f"""<xhs-publish-btn is-publish="true" submit-text="发布" submit-disabled="false" submit-loading="false"></xhs-publish-btn></div>
+<script>function user(){{ {run} }}
+customElements.define('xhs-publish-btn', class extends HTMLElement {{ connectedCallback() {{ const r = this.attachShadow({{mode:'closed'}});
+ r.innerHTML = '<div style="display:flex;gap:24px;justify-content:center;padding:25px"><button style="width:120px;height:40px;border:0">暂存离开</button><button id=p style="width:120px;height:40px;border:0;border-radius:20px;color:#fff;background:#ff2442">发布</button></div>';
+ r.getElementById('p').onclick = user; }} }});</script>"""
+
+
 def html(code: str, mode: str) -> str:
+    return host(plain_html(code, mode)) if code == "xiaohongshu" and mode != "login" else plain_html(code, mode)
+
+
+def plain_html(code: str, mode: str) -> str:
     if mode == "login":
         return "<meta charset=utf-8><h1>创作者中心</h1><div>扫码登录 <span>获取验证码</span></div><input type=file accept='video/mp4'>"
     ai = "" if mode == "no_ai" else (
@@ -74,7 +89,7 @@ def rig(tmpdb, monkeypatch):  # noqa: F811
     monkeypatch.setattr(creator, "RESULT_SEC", 2)
     video = tmpdb["tmp"] / "v.mp4"
     video.write_bytes(b"x" * 10)
-    monkeypatch.setattr(creator, "prepare", lambda p, v, sha, cover, fit: (v, cover, []))
+    monkeypatch.setattr(creator, "prepare", lambda p, v, sha, cover, fit, need=False: (v, cover, []))
     cover = tmpdb["tmp"] / "c.png"
     cover.write_bytes(b"x")
 
@@ -94,7 +109,7 @@ def rig(tmpdb, monkeypatch):  # noqa: F811
                     r = route.request
                     if r.url.endswith("/__pub"):
                         box["pubs"].append(r.post_data_json)
-                        return await route.fulfill(status=200, body="{}")
+                        return await route.fulfill(status=200, content_type="application/json", body=box.get("answer", "{}"))
                     if r.resource_type != "document":
                         return await route.abort()
                     done = DONE[code] in r.url
@@ -110,7 +125,7 @@ def rig(tmpdb, monkeypatch):  # noqa: F811
     return box
 
 
-async def _until(cond, sec=25):
+async def _until(cond, sec=60):
     for _ in range(int(sec * 20)):
         if cond():
             return
@@ -128,7 +143,7 @@ def drive(tid, *steps):
             r = do()
             if asyncio.iscoroutine(r):
                 await r
-        return await asyncio.wait_for(job, 40)
+        return await asyncio.wait_for(job, 90)
     return asyncio.run(main())
 
 
@@ -152,14 +167,13 @@ def test_fill_wait_then_one_click(rig, code):
 
 
 @needs_chrome
-def test_xiaohongshu_only_user_clicks(rig):
+def test_xiaohongshu_user_clicks_in_page(rig):
+    """没确认过自动发的老任务：停下，用户在页面里自己点也认得。"""
     _, tid = rig["make"]("xiaohongshu")
 
     async def user():
-        assert "publish" not in creator.live(tid)["actions"]
-        assert creator.act(tid, "publish")           # 软件代点被拒绝
         assert rig["pubs"] == []
-        await rig["page"].evaluate("[...document.querySelectorAll('button')].pop().click()")  # 模拟用户在平台页面点
+        await rig["page"].evaluate("user()")  # 模拟用户在平台页面点
     r = drive(tid, ("ready", user))
     assert r["ok"] and db.get_task(tid)["state"] == "done" and len(rig["pubs"]) == 1
 

@@ -74,10 +74,9 @@ def test_auto_only_after_confirm(tmpdb):  # noqa: F811
     r = _publish(tmpdb, [*ids.values(), tmpdb["aid"]], preview=True, auto=True, plat_opts={"douyin": {"ai": True, "fit": False}, "kuaishou": {"ai": False, "fit": True}})
     assert not db.list_tasks()                                    # 预览不建任务
     plan = {p["platform"]: p for p in r["plan"]}
-    assert r["plan"][-1]["platform"] == "xiaohongshu"             # 要用户点的排最后
     assert (plan["douyin"]["ai"], plan["douyin"]["fit"], plan["kuaishou"]["ai"], plan["kuaishou"]["fit"]) == (1, 0, 0, 1)
     _publish(tmpdb, [*ids.values(), tmpdb["aid"]], auto=True)
-    assert {t["platform"]: t["auto"] for t in db.list_tasks()} == {"sph": 0, "douyin": 1, "kuaishou": 1, "xiaohongshu": 0}
+    assert {t["platform"]: t["auto"] for t in db.list_tasks()} == {"sph": 0, "douyin": 1, "kuaishou": 1, "xiaohongshu": 1}
 
 
 def test_no_auto_without_confirm(tmpdb):  # noqa: F811

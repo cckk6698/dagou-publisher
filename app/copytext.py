@@ -23,6 +23,14 @@ def split_tags(text: str) -> list[str]:
     return tags
 
 
+def tail_tags(text: str) -> tuple[str, list[str]]:
+    """描述最后几行如果全是 #话题，拿出来当话题。平台把它们也算进话题个数，分开算会超。"""
+    lines, tags = (text or "").rstrip().split("\n"), []
+    while lines and (not lines[-1].strip() or re.fullmatch(r"\s*([#＃][^\s#＃]+[#＃]?\s*)+", lines[-1])):
+        tags = split_tags(lines.pop()) + tags
+    return "\n".join(lines).rstrip(), tags
+
+
 def risky(text: str) -> list[str]:
     """容易被限流、删除的词，按出现的原样返回。"""
     packed = "".join(c for c in text if c.isalnum())
@@ -68,8 +76,10 @@ def shorten(text: str, limit: int, least: int = 6) -> str:
 def adapt(p: Platform, title: str, descr: str, topics: str) -> dict:
     """返回 {title, descr, tags, errors, notes}。errors 非空就不能排队。"""
     title, descr = (title or "").strip(), (descr or "").strip()
-    everything_tags = split_tags(topics)
-    tags = everything_tags[: p.tags_max] if p.tags_max else everything_tags
+    descr, more = tail_tags(descr)
+    everything_tags = split_tags(" ".join([topics or "", *more]))
+    inside = len(set(re.findall(r"[#＃]([^\s#＃，。！？、,.!?]+)", descr)))   # 夹在句子里的话题平台也算个数
+    tags = everything_tags[: max(p.tags_max - inside, 0)] if p.tags_max else everything_tags
     errors, notes = [], []
     if not title:
         errors.append("没有标题")
@@ -96,5 +106,5 @@ def adapt(p: Platform, title: str, descr: str, topics: str) -> dict:
     if body != text:
         notes.append(f"描述加话题超过 {p.descr_max} 字，描述已缩短")
     if len(tags) < len(everything_tags):
-        notes.append(f"话题只保留前 {p.tags_max} 个")
+        notes.append(f"{p.name}最多 {p.tags_max} 个话题，去掉了：" + "、".join(everything_tags[len(tags):]))
     return {"title": out_title, "descr": body, "tags": tags, "errors": errors, "notes": notes}

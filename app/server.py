@@ -703,7 +703,7 @@ async def _monitor_tick(s: dict, sleep=asyncio.sleep) -> int | None:
         return None
     global _auto
     ids = [a["id"] for a in db.list_accounts() if a["login_state"] == "ok" and "works" in platforms.of(a).supports
-           and not _account_occupied(a["id"])]
+           and not _account_occupied(a["id"]) and (s["monitor_on"] or verify.unsure(a["id"]))]   # 自动同步关着，也要查清楚发没发出去
     aid = monitor.pick_due(ids, s)
     if aid is None:
         return None
@@ -740,8 +740,7 @@ async def _monitor_loop() -> None:
             if day := insights.daily_due(s):
                 if not db.q1("SELECT 1 x FROM events WHERE dedupe=?", (f"daily:{day}",)):
                     db.add_event("daily", **insights.daily_report(day), dedupe=f"daily:{day}")
-            if s["monitor_on"]:
-                await _monitor_tick(s)
+            await _monitor_tick(s)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
@@ -1409,7 +1408,7 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
             post_title, descr, topics = c["title"], c["descr"], " ".join("#" + t for t in c["tags"])
             notes += [n for n in c["notes"] if not n.startswith("有绝对化用词")]   # 「发布前检查」里会说
             ignored = [n for n, v in (("短标题", p.short_title), ("合集", p.collection), ("活动", p.activity),
-                                      ("位置", p.location.strip()), ("声明原创", p.original),
+                                      ("位置", p.location.strip()), ("声明原创", p.original and "original" not in plat.supports),
                                       ("首条评论", p.comment.strip() or (ov and ov.comment.strip()))) if v]
             if ignored:
                 notes.append(f"{plat.name}不支持，会忽略：" + "、".join(ignored))
@@ -1426,7 +1425,7 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
         elif asset["cover"]:
             cover, cover_src = _cover_for(asset["cover"], plat), "素材库里的封面"
         else:
-            cover, cover_src = "", "平台默认首帧"
+            cover, cover_src = "", "自动截一张视频画面" if plat.code == "bilibili" else "平台默认首帧"
         if sc is not None and sc.cover_file and not cover_src.startswith("同名"):
             notes.append(f"同名图片 {Path(sc.cover_file).name} 不是 jpg/png，没用作封面")
         ov_comment = ov.comment.strip() if ov else ""
@@ -1454,7 +1453,7 @@ def _plan_rows(p: PublishIn) -> tuple[list[dict], tuple[int, int, int]]:
         rows.append({
             "account_id": it.account_id, "nickname": acc["nickname"], "platform": plat.code, "platform_name": plat.name,
             "post_title": post_title, "ai": int(opt.ai and "ai" in plat.supports), "fit": int(opt.fit and plat.code != platforms.SPH), "one_click": plat.one_click,
-            "original": bool(p.original) and plat.code == platforms.SPH, "location": p.location.strip() if plat.code == platforms.SPH else "",
+            "original": bool(p.original) and "original" in plat.supports, "location": p.location.strip() if plat.code == platforms.SPH else "",
             "asset_id": it.asset_id, "title": title, "cover": cover, "cover_src": cover_src,
             "round": it.round, "publish_at": schedule.fmt(when) if when else "",
             "descr": descr, "descr_src": src, "topics": topics, "short_title": short, "notes": notes,
@@ -1492,7 +1491,7 @@ async def publish(payload: PublishIn) -> dict:
         r["idem_key"] = db.free_idem(r["idem_key"])
         tid, is_new = db.create_task(
             r["account_id"], r["asset_id"], r["title"], r["descr"], r["topics"], payload.location,
-            r["cover"], payload.original, r["publish_at"], r["idem_key"], batch_id,
+            r["cover"], int(r["original"]), r["publish_at"], r["idem_key"], batch_id,
             r["short_title"], payload.collection, payload.activity, int(payload.as_draft), r["comment"],
             r["post_title"], r["ai"], r["fit"], int(payload.auto and r["one_click"]),
         )
@@ -1552,9 +1551,31 @@ async def retry(tid: int) -> dict:
         raise HTTPException(409, f"只有失败的任务能重试，当前状态 {t['state']}")
     if old := db.same_video(t["account_id"], t["asset_id"], t["as_draft"], tid):
         raise HTTPException(409, f"没有重试：同一个账号同一个视频{old['why']}，再发就重复了")
+    if verify.pending(tid):
+        raise HTTPException(409, "没有重试：平台的作品列表里已经有这一条了，再发就重复了")
     db.reset_for_retry(tid)
     db.log(tid, f"手动重试（上次失败原因：{t['error'] or '无'}）")
     return {"ok": True, "worker": await _go_on()}
+
+
+class MarkIn(BaseModel):
+    sent: bool
+
+
+@app.post("/api/tasks/{tid}/mark")
+async def task_mark(tid: int, b: MarkIn) -> dict:
+    """「结果未确认」的，用户自己知道结果，直接登记。"""
+    t = db.get_task(tid)
+    if not t:
+        raise HTTPException(404, "任务不存在")
+    if t["state"] != "failed" or db.UNCONFIRMED_MARK not in (t["error"] or ""):
+        raise HTTPException(409, "这条已经有结果了")
+    if b.sent:
+        db.execute("UPDATE tasks SET state='done', error=NULL WHERE id=?", (tid,))
+    else:
+        db.execute("UPDATE tasks SET error=? WHERE id=?", ("你登记为没发出去", tid))
+    db.log(tid, "你登记为已发布" if b.sent else "你登记为没发出去，可以重试")
+    return {"ok": True}
 
 
 class ActIn(BaseModel):

@@ -21,6 +21,8 @@ def isolated(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", local_only)
 
     from app import notify, publisher, wecombot
+    from app import works
+    monkeypatch.setattr(works, "LOOK", False)                                  # 发完不真的去读作品列表
     monkeypatch.setattr(publisher, "LAST", None)
     monkeypatch.setattr(wecombot, "URL", "ws://127.0.0.1:9")                   # 不连真的企业微信
     monkeypatch.setattr(notify, "GAPS", dict.fromkeys(notify.GAPS, 0))         # 不真等

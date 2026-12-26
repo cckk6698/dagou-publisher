@@ -85,7 +85,9 @@ def test_other_platforms_are_read_less_often(tmpdb, clean, monkeypatch):  # noqa
     db.execute("UPDATE tasks SET state='done', updated_at=datetime(?, 'unixepoch', 'localtime') WHERE id=?", (int(now) + 60, t))
     assert monitor.due_at(d, s, now)[0] == now + 60 + 180
     monitor.mark_tried(d, now + 300)
-    assert monitor.due_at(d, s, now)[0] > now + 3000
+    assert monitor.due_at(d, s, now)[0] == now + 60 + 900                    # 没核对到，隔一会再查
+    db.execute("UPDATE tasks SET work_id='x' WHERE id=?", (t,))
+    assert monitor.due_at(d, s, now)[0] > now + 3000                         # 核对到了就不急着读
 
 
 def test_manual_sync_counts_for_next_auto(tmpdb, clean):  # noqa: F811

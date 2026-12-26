@@ -142,6 +142,16 @@ def _check(path, info, size):
     return errors, warnings
 
 
+def frame(video, out):
+    """从视频里截一张有代表性的画面（前面一小段里挑，避开开头的黑屏）。"""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    start = min(1.0, (probe(video).get("duration") or 0) * 0.1)
+    ffmpeg("-y", "-ss", f"{start:.2f}", "-t", "20", "-i", video, "-vf", "fps=2,thumbnail=20", "-frames:v", "1", out)
+    if not out.is_file():
+        raise RuntimeError("没有截到画面")
+    return out
+
+
 def make_cover(image, size, out):
     """把封面改成目标比例。比例不同就补虚化背景，不裁掉封面上的字。"""
     w, h = size

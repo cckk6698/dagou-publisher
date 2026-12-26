@@ -132,9 +132,9 @@ class _StartLock:
 
 
 LOADING_HTML = """<!doctype html><meta charset="utf-8"><body style="margin:0;height:100vh;display:flex;
-align-items:center;justify-content:center;font-family:'Microsoft YaHei',sans-serif;background:#eef0f3;color:#222">
+align-items:center;justify-content:center;font-family:'Microsoft YaHei',sans-serif;background:#fbf1de;color:#b84d07">
 <div style="text-align:center"><div style="font-size:40px;font-weight:700">大o狗分发版</div>
-<div style="margin-top:10px;color:#8a919c">{msg}</div></div></body>"""
+<div style="margin-top:10px;color:#86643f">{msg}</div></div></body>"""
 
 
 class _Backend:

@@ -1,9 +1,8 @@
 """抖音 / 快手 / 小红书：登录判断、上传、填写、停下等用户、发布。
 
 规矩：
-  1. 用户在预览页确认过的（任务的 auto=1），抖音、快手全部填好后替他点一次平台的发布；没确认过的、没填全的停下等用户点。
-     平台的按钮只点一下，绝不点第二次；
-     小红书由用户自己在平台页面里点，程序只看结果。
+  1. 用户在预览页确认过的（任务的 auto=1），全部填好后替他点一次平台的发布；没确认过的、没填全的停下等用户点。
+     平台的按钮只点一下，绝不点第二次。小红书 0.24.4 起也这样（用户要求的，封号风险已告诉他）。
   2. 填写时从不点「发布」类按钮，点任何按钮前都核对文字。
   3. 登录、验证码、滑块、扫脸都停下等用户处理，不读取也不代填。
   4. 不隐藏自动化特征（见 session.account_context），平台不接受就如实报错，不绕。
@@ -29,7 +28,7 @@ log = logging.getLogger("sph.creator")
 WAIT_USER_SEC = config.WAIT_USER_SEC      # 填好后等用户看、点发布
 COVER_SEC = 240                           # 等平台把封面显示出来
 AUTO_TRIES = 6                            # 自动发：按钮还没亮时隔 5 秒再看，最多几次（只看，点只点一次）
-AUTO_UNSURE_SEC = 600                     # 自动发点过了没看到结果：等用户核对多久
+AUTO_UNSURE_SEC = 120                     # 自动发点过了没看到结果、页面还在：留给用户看页面提示多久，过后自己去作品列表核对
 WAIT_VERIFY_SEC = config.WAIT_VERIFY_SEC  # 等用户过验证
 BUTTON = "button"
 ENTRY_SEC = 120                           # 等发布页加载出上传入口（网络慢时要一分多钟）
@@ -77,7 +76,7 @@ async def shown(page: Page, pattern: re.Pattern) -> bool:
 
 async def typed(loc: Locator) -> str:
     """输入框里现在的字。微博是普通文本框，它的字要另外读，inner_text 读出来是空的。"""
-    return await loc.evaluate("e => 'value' in e ? e.value : e.innerText")
+    return re.sub("[\u200b-\u200d\u2060\ufeff]", "", await loc.evaluate("e => 'value' in e ? e.value : e.innerText") or "")   # 看不见的字符是平台塞的
 
 
 async def video_input(page: Page, code: str) -> Locator | None:
@@ -191,6 +190,48 @@ class UploadFailed(CreatorError):
     """视频没传上去。后面的步骤都没有意义，不再往下填。"""
 
 
+class HostButton:
+    """小红书的发布按钮封在它自己的组件里，里面的东西读不到。看组件写的状态，再按画面上红色按钮的位置点。"""
+
+    def __init__(self, page: Page, host: Locator, cfg: dict):
+        self.page, self.host, self.cfg = page, host, cfg
+
+    async def is_enabled(self) -> bool:
+        for k, v in self.cfg["must"].items():
+            if await self.host.get_attribute(k) != v:
+                return False
+        return True
+
+    async def get_attribute(self, _name: str) -> str:
+        return ""
+
+    async def spot(self) -> tuple[float, float]:
+        import io
+
+        from PIL import Image
+
+        await self.page.mouse.move(2, 2)
+        box = await self.host.bounding_box()
+        im = Image.open(io.BytesIO(await self.host.screenshot(scale="css", timeout=8000))).convert("RGB")
+        w = im.width
+        red = [(i % w, i // w) for i, (r, g, b) in enumerate(im.getdata()) if r > 230 and g < 80 and b < 110]
+        if not box or not red:
+            raise CreatorError("没有认准平台的发布按钮，请在平台页面里自己点")
+        xs, ys = sorted(p[0] for p in red), sorted(p[1] for p in red)
+        x0, x1, y0, y1 = xs[0], xs[-1] + 1, ys[0], ys[-1] + 1
+        if not (60 <= x1 - x0 <= 260 and 24 <= y1 - y0 <= 80) or len(red) < 0.6 * (x1 - x0) * (y1 - y0):   # 不是一整块按钮
+            raise CreatorError("没有认准平台的发布按钮，请在平台页面里自己点")
+        x, y = box["x"] + (x0 + x1) / 2, box["y"] + (y0 + y1) / 2
+        if not await self.host.evaluate("(e, p) => document.elementFromPoint(...p) === e", [x, y]):
+            raise CreatorError("发布按钮被别的提示挡住了")
+        return x, y
+
+    async def click(self, trial: bool = False, **_kw) -> None:
+        x, y = await self.spot()
+        if not trial:
+            await self.page.mouse.click(x, y)
+
+
 class Assist:
     def __init__(self, tid: int, page: Page, job: dict, snap: Callable[[str], Awaitable[str]]):
         self.tid, self.page, self.job, self.snap = tid, page, job, snap
@@ -200,7 +241,12 @@ class Assist:
         self.missed: list[str] = []
         self.whys: dict[str, str] = {}   # 没成功的那几步各是为什么
         self.filled = self.clicked = self.sent = self.busy = False
+        self.refused = ""       # 平台不收时说的原因
+        self.proved = False     # 平台明确说发好了（接口回答或成功提示），不只是换了页面
+        self.category = ""      # 选好的分区 / 分类，点发布前再核对一次
         page.on("framenavigated", self._moved)
+        if "done_api" in self.own:
+            page.on("response", self._answered)
 
     # ---------- 状态 ----------
     def tell(self, phase: str, message: str) -> None:
@@ -219,7 +265,21 @@ class Assist:
     async def _done_text(self) -> None:
         """有的平台发完不换网址，只在页面上写「投递成功」。"""
         if not self.sent and "done_text_re" in self.own and await shown(self.page, re.compile(self.own["done_text_re"])):
-            self.sent = True
+            self.sent = self.proved = True
+
+    def _answered(self, r) -> None:
+        """平台页面自己提交后收到的回答：微博发完停在原页，只有这里说得准。"""
+        if self.filled and self.own["done_api"][0] in r.url and r.request.method == "POST":
+            t = asyncio.ensure_future(self._read_answer(r))
+            t.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+    async def _read_answer(self, r) -> None:
+        _, key, good = self.own["done_api"]
+        got = await r.json()
+        if isinstance(got, dict) and key in got and got[key] == good:
+            self.sent = self.proved = True
+        elif isinstance(got, dict) and (why := got.get("msg") or got.get("message")):
+            self.refused = str(why)[:80]
 
     def _moved(self, frame: Frame) -> None:
         if self.filled and frame == self.page.main_frame and re.search(self.own["done_url_re"], frame.url):
@@ -470,6 +530,53 @@ class Assist:
         elif not await shown(self.page, re.compile(re.escape(name))):
             raise CreatorError("声明没有选上")
 
+    async def choose_kind(self) -> None:
+        """微博「类型」：默认「原创」。"""
+        k = self.own["kind"]
+        label = self.page.locator(k["label"]).filter(has_text=zh(k["name"])).first
+        await self.click(label)
+        await self.pause(0.6)
+        if not await label.locator(k["input"]).is_checked():
+            raise CreatorError(f"「{k['name']}」没有选上")
+
+    async def _pick(self, items: str, names: list[str], word: str) -> str:
+        """在展开的列表里挑一个：先按写好的名字，再按一样的字，最后按带这两个字的。没有就返回空。"""
+        have: dict[str, Locator] = {}
+        for x in await self.page.locator(items).all():
+            if await x.is_visible():
+                have.setdefault((await x.inner_text()).strip(), x)
+        for name in [*names, word, *(n for n in have if n.startswith(word)), *(n for n in have if word in n)]:
+            if name in have:
+                await self.click(have[name])
+                await self.pause(0.6)
+                return name
+        return ""
+
+    async def choose_category(self) -> None:
+        """B 站分区、微博分类：按设置的先后（默认 生活 → 科普 → 知识）选第一个有的，选完再读回来核对。"""
+        c = self.own["category"]
+        await self.click(await self.wait(c["open"], 10))
+        await self.pause(0.8)
+        for word in self.job["categories"]:
+            top = await self._pick(c["items"], c["words"].get(word, []), word)
+            if not top:
+                continue
+            want = [top]
+            if "subs" in c:
+                if not (sub := await self._pick(c["subs"], c["sub_words"].get(word, []), word)):
+                    continue
+                want.append(sub)
+            got = await self._category_now()
+            if not all(w in got for w in want):
+                raise CreatorError(f"分类没有选上，页面上是「{got or '空的'}」")
+            self.category = got
+            return db.log(self.tid, f"分类选了「{got}」")
+        raise CreatorError(f"没有找到{'、'.join(self.job['categories'])}这几类")
+
+    async def _category_now(self) -> str:
+        box = await find(self.page, self.own["category"]["value"], visible=False)   # 微博这一格高度是 0，字看得到但算「看不见」
+        return " ".join((await box.inner_text()).split()) if box else ""
+
     async def set_cover(self) -> None:
         own = self.own
         if "cover_dialog" not in own:
@@ -552,6 +659,26 @@ class Assist:
                 await self.pause(1)
         except (Error, CreatorError):
             pass
+
+    async def declare_original(self) -> None:
+        """小红书「原创声明」：用户勾了「声明原创」才来。打开开关 → 勾同意 → 点「声明原创」→ 读回来核对。"""
+        o = self.own["original"]
+        card = await self.wait(o["card"], 10)
+        if await card.locator(o["input"]).first.is_checked():
+            return
+        await card.locator(o["switch"]).first.click(timeout=5000)
+        d = await self.wait(o["dialog"], 8)
+        await d.locator(o["agree"]).first.click(timeout=5000)
+        await self.pause(0.6)
+        go = d.locator(o["go"]).first
+        if not await d.locator(o["agreed"]).first.is_checked() or not await go.is_enabled():
+            raise CreatorError("同意声明没有勾上")
+        await go.click(timeout=5000)
+        await d.wait_for(state="hidden", timeout=8000)
+        await self.pause(0.5)
+        if not await card.locator(o["input"]).first.is_checked():
+            raise CreatorError("原创声明没有打开")
+        db.log(self.tid, "已按你的设置同意《原创声明须知》，声明了原创")
 
     async def _cover_asks(self) -> Locator | None:
         """抖音点「完成」后会再问要不要设横封面（2026-12-23 真实遇到）。选不设，平台自己按竖封面生成。"""
@@ -728,8 +855,20 @@ class Assist:
             await self.step("放封面", self.set_cover)
             if "放封面" in self.missed:
                 await self.close_cover()
+        elif self.own.get("cover_need"):
+            self.missed.append("放封面")
+            self.whys["放封面"] = "平台要有封面，这次没能从视频里截出来，请自己放一张"
+        if "kind" in self.own:
+            await self.step("选类型", self.choose_kind)
+        if "category" in self.own:
+            await self.step("选分类", self.choose_category)
+        if self.job.get("original") and "original" in self.own:
+            await self.step("声明原创", self.declare_original)
         if self.job["ai"]:
             await self.step("勾选 AI 声明", self.declare_ai)
+        elif self.own.get("ai_required"):   # 平台必填。没勾 AI 就不知道该选哪一项，不替用户声明
+            self.missed.append("选创作声明")
+            self.whys["选创作声明"] = "平台必填，你没勾「含 AI 生成内容」，要你自己选一项"
         if self.job["cover"] and "放封面" not in self.missed and "cover_empty_text" in self.own:
             await self.step("核对封面", self.check_cover)
         if self.job.get("publish_at"):   # 放在最后：上传慢的话，前面设好的时间可能已经太近了
@@ -763,7 +902,7 @@ class Assist:
             self.call(f"{self.p.name}填好了，等你发布：{self.job['nickname']}")
         turn.park(self.tid)   # 后面只等用户，不再自动填，让别的账号先做
         # 自动发的点过了却没看到结果：少等一会，免得后面的平台一直排着
-        end, warned = time.monotonic() + (min(WAIT_USER_SEC, AUTO_UNSURE_SEC) if self.clicked else WAIT_USER_SEC), False
+        end, warned = time.monotonic() + (min(WAIT_USER_SEC, WAIT_USER_SEC if self.refused else AUTO_UNSURE_SEC) if self.clicked else WAIT_USER_SEC), self.clicked and not self.refused
         while time.monotonic() < end:
             if not warned and end - time.monotonic() < min(600, WAIT_USER_SEC / 2):   # 快到点了再叫一次
                 warned = True
@@ -777,7 +916,7 @@ class Assist:
                         return r
                 finally:
                     self.busy = False
-                end, warned = time.monotonic() + WAIT_USER_SEC, False
+                end, warned = time.monotonic() + (AUTO_UNSURE_SEC if self.clicked and not self.refused else WAIT_USER_SEC), self.clicked
             elif action == "sent":
                 self._posting()
                 return {"ok": True, "evidence": "你登记为已发布"}
@@ -785,13 +924,14 @@ class Assist:
                 return {"ok": False, "error": "你登记为没有发布，窗口已关，可以重试"}
             elif self.sent and self.phase != "check":
                 self._posting()
-                if self.clicked or not self.p.one_click:  # 程序点过发布，或小红书专门的成功页
-                    return {"ok": True, "evidence": f"{self.p.name}已跳到发布完成的页面"}
-                # 抖音、快手跳的是作品管理页，用户自己也可能点进去，所以要问一句
-                self.tell("check", "看起来已经发布了，请到作品列表核对，再点「已发布」或「没发布」")
+                if self.clicked or self.proved or self.own.get("done_sure") or not self.p.one_click:  # 程序点过发布，平台说发好了，或小红书专门的成功页
+                    return {"ok": True, "evidence": self._evidence()}
+                # 抖音、快手、B 站跳的是作品管理页，用户自己也可能点进去，所以去作品列表里核对，不问用户
+                self.tell("check", "看起来已经发布了，正在自己核对")
+                return {"ok": False, "error": f"{db.UNCONFIRMED_MARK}：你可能在页面里自己点了发布，{self.p.name}已经跳到作品列表"}
             await self.pause(1)
         if self.clicked or self.phase == "check" or not await self._editor_here():
-            return {"ok": False, "error": f"{db.UNCONFIRMED_MARK}：可能已经发出，请先到{self.p.name}作品列表核对，再决定要不要重试"}
+            return {"ok": False, "error": f"{db.UNCONFIRMED_MARK}：点了发布，没看到{self.p.name}的成功提示"}
         return {"ok": False, "error": f"等了 {WAIT_USER_SEC // 60} 分钟没有点发布，窗口已关，没有发出，可以重试"}
 
     async def _auto(self) -> dict | None:
@@ -810,6 +950,19 @@ class Assist:
             self.busy = False
         return None
 
+    async def _notices(self) -> list[str]:
+        """平台弹出来的短提示。读不到就算了。"""
+        out = []
+        for f in self.page.frames:
+            try:
+                out += [" ".join((await x.inner_text(timeout=300)).split()) for x in (await f.locator(self.common["notice"]).all())[:6] if await x.is_visible()]
+            except Error:
+                continue
+        return [w for w in out if 1 < len(w) <= 80]
+
+    def _evidence(self) -> str:
+        return f"{self.p.name}回答发布成功" if self.proved else f"{self.p.name}已跳到发布完成的页面"
+
     def _posting(self) -> None:
         """进入「可能已发出」：先落库再动手，中途崩溃也会标结果未确认。"""
         if db.get_task(self.tid)["state"] != "posting":
@@ -817,7 +970,13 @@ class Assist:
             db.mark_account_posting(self.job["account_id"], time.time())
 
     async def _publish_button(self) -> Locator:
-        name = zh(self.common["publish_name"])
+        name = zh(self.own.get("publish_name") or self.common["publish_name"])
+        if h := self.own.get("publish_host"):
+            hosts = [x for x in await self.page.locator(h["css"]).all() if await x.is_visible()]
+            text = re.sub(r"\s", "", (await hosts[0].get_attribute(h["text"]) or "")) if len(hosts) == 1 else ""
+            if text == "发布" or self.job.get("publish_at") and text == "定时发布":
+                return HostButton(self.page, hosts[0], h)
+            raise CreatorError("没有认准平台的发布按钮，请在平台页面里自己点")
         ways = [lambda f: f.get_by_role(BUTTON, name=name), lambda f: f.get_by_text(name)]
         if self.job.get("publish_at"):   # 选了定时，有的平台按钮会改叫「定时发布」
             ways.insert(0, lambda f: f.get_by_role(BUTTON, name=zh("定时发布")))
@@ -839,6 +998,8 @@ class Assist:
                 raise CreatorError("页面已经不是填好的内容了，没有点发布")
             if self.job.get("publish_at"):   # 平台有时会把时间悄悄改回去，点之前再看一眼
                 await self.same_time()
+            if self.category and (now := await self._category_now()) != self.category:
+                raise CreatorError(f"分类被页面改成了「{now or '空的'}」，原来选的是「{self.category}」")
             button = await self._publish_button()
             if not await self._enabled(button):
                 raise CreatorError("平台的发布按钮还不能点，没有点发布，请看页面提示")
@@ -852,6 +1013,7 @@ class Assist:
             return None
         self.clicked = True
         self._posting()
+        said = set(await self._notices())   # 点之前就有的提示不算
         self.tell("publishing", "已点发布，正在等平台返回结果")
         try:
             await button.click(timeout=8000, no_wait_after=True)
@@ -859,19 +1021,35 @@ class Assist:
             if self.page.is_closed():
                 raise WindowClosed("平台窗口被关掉了") from e
         end = time.monotonic() + RESULT_SEC
+        words: list[str] = []
+        heard = False
         while time.monotonic() < end and not self.sent:
+            if self.refused and not heard:   # 平台说不收：再等几秒，看是不是要安全验证
+                heard, end = True, min(end, time.monotonic() + 5)
+            await self._done_text()
+            words += [w for w in await self._notices() if w not in said and w not in words]
             if await self.guard():
                 end = time.monotonic() + RESULT_SEC
-            await self.pause(1)
+            await self.pause(0.5)
         if self.sent:
-            return {"ok": True, "evidence": f"{self.p.name}已跳到作品管理页"}
-        self.tell("unsure", "已点过发布，但没看到成功提示。请到作品列表确认，再点「已发布」或「没发布」")
-        self.call(f"{self.p.name}发布结果要你确认")
+            return {"ok": True, "evidence": self._evidence()}
+        if self.refused and self.refused not in words:
+            words.insert(0, self.refused)
+        db.log(self.tid, f"点过发布以后的截图：{await self.snap(self.page, self.tid, 'unsure')}", "warn")
+        hint = f"平台当时提示「{'；'.join(words)[:80]}」。" if words else ""
+        if self.refused:      # 平台明说不收，要用户看怎么改
+            self.tell("unsure", f"平台没有收下这一条。{hint}在页面里处理好再自己点发布，或点「没发布」")
+            self.call(f"{self.p.name}没有收下，要你看一下")
+            return None
+        if not await self._editor_here():   # 页面已经换了，留着也没用，马上去作品列表核对
+            db.log(self.tid, f"点过发布，没看到成功提示。{hint}", "warn")
+            return {"ok": False, "error": f"{db.UNCONFIRMED_MARK}：点了发布，没看到{self.p.name}的成功提示"}
+        self.tell("unsure", f"已点过发布，还没看到成功提示。{hint}页面上有要处理的就处理一下；{max(1, AUTO_UNSURE_SEC // 60)} 分钟后软件自己到作品列表核对，不用你查")
         return None
 
 
 # ---------------- 备素材 ----------------
-def prepare(p: platforms.Platform, video: str, sha: str, cover: str, fit: bool) -> tuple[str, str, list[str]]:
+def prepare(p: platforms.Platform, video: str, sha: str, cover: str, fit: bool, need: bool = False) -> tuple[str, str, list[str]]:
     """返回 (要上传的视频, 封面, 说明)。在线程里跑（要调 ffmpeg）。视频坏了直接报错，不上传。"""
     folder, notes = config.DATA / "prepared" / (sha or "nosha")[:16], []
     out = Path(video)
@@ -889,6 +1067,13 @@ def prepare(p: platforms.Platform, video: str, sha: str, cover: str, fit: bool) 
         if errors:
             raise CreatorError("视频检查没通过：" + "；".join(errors))
         notes += warnings
+        if need and not cover:   # B 站没有封面不让发，用户没放就从视频里截一张
+            try:
+                shot = folder / "frame.png"
+                cover = str(shot if shot.is_file() else media.frame(video, shot))
+                notes.append(f"没放封面，从视频里截了一张画面给{p.name}当封面")
+            except (RuntimeError, OSError) as e:
+                notes.append(f"没能从视频里截封面：{str(e)[:80]}")
     if cover:
         try:
             tag = f"{Path(cover).stat().st_mtime_ns:x}_{Path(cover).stat().st_size:x}"
@@ -930,10 +1115,15 @@ async def put_file(page, target, path: str) -> None:
 # ---------------- 一条任务 ----------------
 async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dry_run: bool = False) -> dict:
     """备素材 → 打开窗口 → 上传填写 → 停下等用户 → 记结果。任务状态、去重、日志都用大o狗分发版原有的。"""
-    from . import session
-    from .copytext import split_tags
+    from . import session, settings, works
+    from .copytext import split_tags, tail_tags
 
     tid, p = task["id"], platforms.of(account)
+    text, more = tail_tags(task.get("descr") or "")   # 老任务点「重试」时文案还是旧的，话题个数在这里再管一次
+    tags = split_tags(" ".join([task.get("topics") or "", *more]))
+    if p.tags_max and len(tags) > p.tags_max:
+        db.log(tid, f"{p.name}最多 {p.tags_max} 个话题，去掉了：" + "、".join(tags[p.tags_max:]), "warn")
+        tags = tags[:p.tags_max]
     a: Assist | None = None
 
     def fail(msg: str) -> dict:
@@ -947,8 +1137,9 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
         db.log(tid, msg[:500], "error")
         return {"ok": False, "error": msg}
 
-    steps = [("打开平台页面", True), ("上传视频", True), ("填标题", task.get("post_title")), ("填描述", True), ("打话题", split_tags(task.get("topics") or "")),
-             ("等视频传完", True), ("放封面", task.get("cover")), ("勾选 AI 声明", task.get("ai")), ("核对封面", task.get("cover") and "cover_empty_text" in _sel(p.code)[1]), ("设定时间", task.get("publish_at"))]
+    own = _sel(p.code)[1]
+    steps = [("打开平台页面", True), ("上传视频", True), ("填标题", task.get("post_title")), ("填描述", True), ("打话题", tags),
+             ("等视频传完", True), ("放封面", task.get("cover") or own.get("cover_need")), ("选类型", "kind" in own), ("选分类", "category" in own), ("声明原创", task.get("original") and "original" in own), ("勾选 AI 声明", task.get("ai")), ("核对封面", (task.get("cover") or own.get("cover_need")) and "cover_empty_text" in own), ("设定时间", task.get("publish_at"))]
     progress.begin(tid, [n for n, want in steps if want])
     if task.get("publish_at") and (bad := schedule.check_for(p, schedule.parse(task["publish_at"]), creating=False)):
         return fail(f"{bad}。没有发出，请重新选时间再发")   # 排队太久，平台已经不收这个时间了
@@ -958,7 +1149,7 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
     try:
         sha = (db.q1("SELECT sha256 FROM assets WHERE id=?", (task["asset_id"],)) or {}).get("sha256") or ""
         async def material() -> dict:
-            v, c, notes = await asyncio.to_thread(prepare, p, asset_path, sha, (task.get("cover") or "").strip(), bool(task.get("fit")))
+            v, c, notes = await asyncio.to_thread(prepare, p, asset_path, sha, (task.get("cover") or "").strip(), bool(task.get("fit")), bool(own.get("cover_need")))
             for n in notes:
                 db.log(tid, f"素材：{n}")
             return {"video": v, "cover": c, "ready": None}
@@ -968,8 +1159,8 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
         async with session.task_window(account) as ctx:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             job = {"platform": p, "account_id": account["id"], "nickname": account["nickname"], "video": asset_path, "cover": (task.get("cover") or "").strip(), "ready": ready,
-                   "title": task.get("post_title") or "", "descr": task.get("descr") or "",
-                   "tags": split_tags(task.get("topics") or ""), "ai": bool(task.get("ai")), "auto": bool(task.get("auto")), "publish_at": task.get("publish_at") or ""}
+                   "title": task.get("post_title") or "", "descr": text,
+                   "tags": tags, "ai": bool(task.get("ai")), "original": bool(task.get("original")), "auto": bool(task.get("auto")), "publish_at": task.get("publish_at") or "", "categories": settings.categories()}
             a = LIVE[tid] = Assist(tid, page, job, snapshot)
             try:
                 await a.fill()
@@ -984,6 +1175,10 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
                 else:
                     db.set_task_state(tid, "failed", r["error"])
                     db.log(tid, r["error"], "warn")
+                if r["ok"] or db.UNCONFIRMED_MARK in r["error"]:
+                    LIVE.pop(tid, None)     # 已经有结果，界面不再显示要用户点的按钮
+                    if await works.look(page, account, tid) and not r["ok"]:
+                        return {"ok": True, "evidence": "作品列表里有这一条"}
                 return r
             except (Error, CreatorError) as e:
                 if not page.is_closed():
@@ -991,7 +1186,7 @@ async def run(task: dict, account: dict, asset_path: str, snapshot: Callable, dr
                     raise
                 raise WindowClosed("平台窗口被关掉了") from e
     except asyncio.CancelledError:
-        if tid not in STOPPED:
+        if tid not in STOPPED and db.get_task(tid)["state"] not in ("done", "failed"):   # 已经有结果的不改
             fail("队列被停止，窗口已关")
         raise
     except session.ProfileBusyError as e:

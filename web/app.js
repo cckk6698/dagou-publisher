@@ -173,7 +173,7 @@ function renderAccounts() {
       box.appendChild(el);
     });
   });
-  if (!STATE.accounts.length) box.innerHTML = `<div class="hint" style="padding:10px">还没有账号，点上面「＋ 添加账号」</div>`;
+  if (!STATE.accounts.length) box.innerHTML = `<div class="hint" style="padding:10px">还没有账号，点上面「添加账号」</div>`;
   else if (!box.children.length) box.innerHTML = `<div class="hint" style="padding:10px">没有匹配「${esc(q)}」的账号</div>`;
 }
 /* 账号管理右边的标签页：第一个是账号资料，其余每个是一个账号的平台后台（真实浏览器窗口，由 dock.py 放到 #backView 的位置） */
@@ -346,9 +346,10 @@ function renderAccPick() {
 // 发布选项：只列出所选账号的平台有的
 // 抖音 / 快手 / 小红书各自的选项：{ douyin: { ai, fit }, … }
 const platOpts = () => Object.fromEntries($$("[data-optp]").map((g) => [g.dataset.optp, Object.fromEntries($$("[data-po]", g).map((c) => [c.dataset.po, c.checked]))]));
-const setPlatOpts = (p) => $$("[data-optp]").forEach((g) => $$("[data-po]", g).forEach((c) => { const k = c.dataset.po; c.checked = !!((p.plat_opts?.[g.dataset.optp] || p)[k] ?? k === "fit"); })); // 旧草稿三个平台共用一份
+const setPlatOpts = (p) => $$("[data-optp]").forEach((g) => $$("[data-po]", g).forEach((c) => { const k = c.dataset.po; c.checked = !!((p.plat_opts?.[g.dataset.optp] || p)[k] ?? true); })); // 旧草稿三个平台共用一份；AI 声明和适配竖屏默认勾上
 const pickedPlats = () => [...new Map(STATE.accounts.filter((a) => selectedAccounts.has(a.id)).map((a) => { const p = platOf(a); return [p.code, p]; })).values()];
 function renderOptions() {
+  originalDefault();
   const ps = pickedPlats(), sph = ps.some((p) => p.code === "sph"), other = ps.filter((p) => p.code !== "sph");
   $("#optNone").hidden = ps.length > 0; $("#optSph").hidden = !sph;
   $$("[data-optp]").forEach((g) => { g.hidden = !ps.some((p) => p.code === g.dataset.optp); });
@@ -356,14 +357,25 @@ function renderOptions() {
   if (sph) {
     [["#shortTitle", "短标题"], ["#collection", "合集"], ["#activity", "活动"], ["#location", "位置"], ["#comment", "首条评论"]]
       .forEach(([s, n]) => { if ($(s).value.trim() && !$(s).disabled) on.push(n); });
-    if ($("#original").checked) on.push("声明原创");
     if ($("#asDraft").checked) on.push("只存草稿");
   }
+  if ($("#original").checked && ps.some((p) => (p.supports || []).includes("original"))) on.push("声明原创");
+  $("#original2").checked = $("#original").checked;
   const po = platOpts(), names = (k) => ps.filter((p) => po[p.code]?.[k]).map((p) => p.name).join("、");
   if (names("ai")) on.push(`AI 声明（${names("ai")}）`);
   if (names("fit")) on.push(`适配竖屏（${names("fit")}）`);
   $("#optSum").textContent = !ps.length ? "先选账号" : (ps.map((p) => p.name).join("、") + " 的选项 · " + (on.length ? "已设：" + on.join("、") : "都没设") + " · 点开修改");
 }
+// 声明原创：视频号和小红书共用一个，记住上次的选择
+$("#original2").onchange = () => { $("#original").checked = $("#original2").checked; };
+let origAsked = false; // 没记过的，照最近一条任务当时的选择
+function originalDefault() {
+  if (origAsked || !STATE.tasks.length) return;
+  origAsked = true;
+  const v = localStorage.getItem("dagou.original");
+  if (!$("#original").checked) $("#original").checked = v === null ? !!STATE.tasks[0].original : v === "1";
+}
+["#original", "#original2"].forEach((s) => $(s).addEventListener("change", (e) => localStorage.setItem("dagou.original", e.target.checked ? "1" : "0")));
 ["input", "change"].forEach((t) => $("#optBox").addEventListener(t, () => setTimeout(renderOptions)));
 function renderCover() {
   const v = $("#cover").value.trim();
@@ -530,6 +542,7 @@ async function deleteGroup(id) {
 // 改了名字 / 分组：正在看的那一页也马上跟着变，不等下次刷新
 async function afterNames() { detailSig = ""; await load(); refreshPage(); }
 
+const MENU_PP = { 编辑: "brush", 改名: "brush", 换分: "bowls", 重新: "collar", 扫码: "collar", 打开: "home", 账号: "tag", 删除: "trash" };
 function closeMenu() { $("#ctxMenu").hidden = true; }
 function openMenu(x, y, items) {
   const m = $("#ctxMenu");
@@ -538,6 +551,7 @@ function openMenu(x, y, items) {
     if (!it) return m.appendChild(document.createElement("hr"));
     const b = document.createElement("button");
     b.textContent = it[0]; if (it[2]) b.className = it[2];
+    b.dataset.pp = MENU_PP[it[0].slice(0, 2)] || "bone";   // 菜单文字前的小图标
     b.onclick = () => { closeMenu(); it[1](); };
     m.appendChild(b);
   });
@@ -709,7 +723,7 @@ function publishBody(preview) {
     topics: $("#topics").value,
     location: only("#location"),
     publish_at: draft ? "" : $("#publishAt").value.trim(),
-    original: sph && $("#original").checked ? 1 : 0,
+    original: $("#original").checked ? 1 : 0,
     short_title: only("#shortTitle"),
     collection: only("#collection"),
     activity: only("#activity"),
@@ -959,7 +973,7 @@ async function showPlan(fresh) {
   const who = (f) => [...new Set(real.filter(f).map((p) => `${p.platform_name} · ${p.nickname}`))].join("、");
   const mine = who((p) => p.platform !== "sph" && !p.one_click), auto = who((p) => p.platform === "sph" || p.one_click);
   $("#planAsk").innerHTML = !real.length ? "" : (auto ? `点确认后，<b>${esc(auto)}</b> 会按上面的内容${r.as_draft ? "存进视频号草稿箱" : "依次自动发出去"}。` : "")
-    + (mine ? `<b>${esc(mine)}</b> 填好后停下，你在页面里点最后一下。` : "") + "要扫码、验证或同意声明时会停下叫你。"
+    + (mine ? `<b>${esc(mine)}</b> 填好后停下，你在页面里点最后一下。` : "") + "要扫码或安全验证时会停下叫你。"
     + (older && !STATE.worker ? `<br>队列里还有 ${older} 条以前排的，会一起开始。` : "");
   const warn = real.reduce((n, p) => n + (p.checks || []).filter((c) => !c.ok && !c.tip).length, 0);
   if (warn) $("#planAsk").innerHTML += `<br><b class="warn">总检查有 ${warn} 处要注意，看上面的「发布前检查」。</b>`;
@@ -983,10 +997,14 @@ async function confirmPlan(start) {
 }
 once("#btnPlanOk", () => confirmPlan(true));
 once("#btnPlanQueue", () => confirmPlan(false));
+const catLine = (p) => !["bilibili", "weibo"].includes(p.platform) ? "" // 预览里写清楚会替用户选什么
+  : `<div class="hint">${p.platform === "weibo" ? "类型「原创」，" : ""}分类${SETTINGS?.category_first === "know" ? "科普、知识" : "生活"}优先</div>`
+    + (p.ai ? "" : '<div class="hint">没勾 AI，会停下等你选声明</div>');
+const origLine = (p) => p.original ? '<div class="hint">声明原创，软件替你点同意</div>' : "";
 function howSent(p, r) {
   const at = p.publish_at ? `<div class="hint">定时 ${esc(p.publish_at)}（北京时间）</div>` : "";
-  if (p.platform !== "sph") return (p.one_click ? '<b>自动发布</b><div class="hint">填全了才发</div>' : '<b>你点最后一下</b><div class="hint">填好后停下</div>') + at;
-  return `<b>${r.as_draft ? "只存草稿" : "自动发布"}</b>${at}${p.original ? '<div class="hint">声明原创，要你点一次同意</div>' : ""}${p.location ? `<div class="hint">位置「${esc(p.location)}」</div>` : ""}`;
+  if (p.platform !== "sph") return (p.one_click ? '<b>自动发布</b><div class="hint">填全了才发</div>' + origLine(p) + catLine(p) : '<b>你点最后一下</b><div class="hint">填好后停下</div>') + at;
+  return `<b>${r.as_draft ? "只存草稿" : "自动发布"}</b>${at}${origLine(p)}${p.location ? `<div class="hint">位置「${esc(p.location)}」</div>` : ""}`;
 }
 
 /* ---------- 正在发布：进度和平台页面都在这一页 ---------- */
@@ -1037,8 +1055,9 @@ function renderRun() {
   const a = runAcc(), pages = list.filter((t) => t.live || t.running).length;
   const html = list.map((t) => `<div class="runrow${(pages > 1 ? t.id === runShown : t.live || t.running) ? " now" : ""}">${platIcon(t.platform)}<b>${esc(t.nickname)}</b><span class="f">${esc((t.asset_path || "").split(/[\\/]/).pop())}</span>
     <span class="state ${t.state}">${taskState(t)}</span><div class="m">${t.live?.message || t.waiting ? esc(t.live?.message || t.waiting) : failBox(t)}${progBar(t)}</div>
-    ${pages > 1 && (t.live || t.running) ? `<button class="btn sm" data-look="${t.id}"${t.id === runShown ? " disabled" : ""}>${t.id === runShown ? "正在看" : "看页面"}</button>` : ""}${(t.live?.actions || []).map((k) => `<button class="btn sm${k === "publish" ? " primary" : ""}" data-act-task="${t.id}" data-act-kind="${k}">${ACT_NAMES[k]}</button>`).join("")}${t.state === "failed" ? `<button class="btn sm" data-retry="${t.id}">重试</button><button class="btn ghost sm" data-seelog="${t.id}">日志</button>` : ""}${canStop(t) ? `<button class="btn ghost sm" data-stop="${t.id}">${t.live ? "停下" : "取消"}</button>` : ""}</div>`).join("");
+    ${pages > 1 && (t.live || t.running) ? `<button class="btn sm" data-look="${t.id}"${t.id === runShown ? " disabled" : ""}>${t.id === runShown ? "正在看" : "看页面"}</button>` : ""}${(t.live?.actions || []).map((k) => `<button class="btn sm${k === "publish" ? " primary" : ""}" data-act-task="${t.id}" data-act-kind="${k}">${ACT_NAMES[k]}</button>`).join("")}${markBtns(t)}${t.state === "failed" ? `<button class="btn sm" data-retry="${t.id}">重试</button><button class="btn ghost sm" data-seelog="${t.id}">日志</button>` : ""}${canStop(t) ? `<button class="btn ghost sm" data-stop="${t.id}">${t.live ? "停下" : "取消"}</button>` : ""}</div>`).join("");
   $("#runList").innerHTML = html;
+  bindMark($("#runList"));
   $$("#runList [data-look]").forEach((b) => (b.onclick = () => { runPick = Number(b.dataset.look); renderRun(); }));
   $$("#runList [data-seelog]").forEach((b) => (b.onclick = () => { go("publish", "tasks"); showLogs(Number(b.dataset.seelog)); }));
   $$("#runList [data-stop]").forEach((b) => (b.onclick = async () => {
@@ -1049,7 +1068,7 @@ function renderRun() {
   }));
   const busy = STATE.tasks.some((t) => ["uploading", "transcoding", "ready", "posting"].includes(t.state) || t.live || t.running);
   const next = live.filter((t) => t.state === "queued").at(-1);
-  $("#runMsg").innerHTML = a ? (a.backend.docked ? "" : "这个平台的页面开在单独的窗口里，发完会自己关") : busy ? (runningTask()?.state === "done" ? "这条发完了，正在关页面" : "正在打开平台页面，大约半分钟。打开后会显示在这里，不用再点")
+  $("#runMsg").innerHTML = a ? (a.backend.docked ? "" : "这个平台的页面开在单独的窗口里，发完会自己关") : busy ? (runningTask()?.state === "done" ? "这条发完了，正在到作品列表里核对" : "正在打开平台页面，大约半分钟。打开后会显示在这里，不用再点")
     : live.length ? (STATE.worker ? (leftSec() ? `<span>下一条：${esc(PNAME(next?.platform))} · ${esc(next?.nickname || "")}，<b id="nextLeft">${leftSec()} 秒后</b>自动开始。两条之间会随机隔一会</span>` : esc(next?.waiting || "马上开始")) : "队列没启动，点右上角「启动队列」开始发") : `现在没有在发的视频 <a href="#" data-go="publish/batch">去发视频</a>`;
   for (const t of STATE.tasks.filter(needsYou)) {
     const key = `${t.id}:${t.live.phase}`;
@@ -1072,6 +1091,14 @@ const ACT_ASK = {
   sent: "确认这条已经在平台上发布了？会登记为已完成，并关掉平台页面。",
   not_sent: "确认这条没有发布出去？会关掉平台页面，登记为没发布，以后可以重试。",
 };
+// 点过发布、软件还没查清楚的：用户自己知道结果就直接登记
+const markBtns = (t) => t.fail?.unsure ? `<button class="btn sm" data-mark="${t.id}" data-sent="1">已发布</button> <button class="btn sm" data-mark="${t.id}" data-sent="">没发布</button> ` : "";
+const bindMark = (root) => $$("[data-mark]", root).forEach((b) => (b.onclick = async () => {
+  const sent = !!b.dataset.sent;
+  if (!(await askYes(sent ? "已发布" : "没发布", sent ? "确认这条已经在平台上了？会登记为已完成。" : "确认这条没有发出去？登记以后可以点「重试」再发。", "确定"))) return;
+  await apiTry(`/api/tasks/${b.dataset.mark}/mark`, { method: "POST", body: JSON.stringify({ sent }) }, "记好了");
+  load();
+}));
 const selectedTasks = new Set(); // T9：每 4 秒重绘表格，勾选状态存在这里
 // T16：首条评论状态
 const COMMENT_STATE = { waiting: "定时作品，到点后补发", running: "评论中…", done: "已评论", failed: "评论失败" };
@@ -1079,7 +1106,7 @@ const COMMENT_STATE = { waiting: "定时作品，到点后补发", running: "评
 function doneBox(t) {
   if (t.state !== "done" || t.as_draft) return "";
   if (t.verify === "ok") return `<div class="okbox">${t.work_state === "scheduled" ? "平台上已定好时间" : "平台上已经有这一条"} ${linkBtns(t.work_url)}</div>${reviewText(t)}`;
-  return `<div class="hint${t.verify === "missing" ? " err" : ""}">${t.verify === "missing" ? "发出一小时了，平台的作品列表里还没有它，请到平台看一眼，先不要重发" : "等下次同步作品时到平台上核对"}</div>`;
+  return `<div class="hint${t.verify === "missing" ? " err" : ""}">${t.verify === "missing" ? "平台说发好了，但一小时后作品列表里还没有它，可能还在审核，先不要重发" : "作品列表里还没看到，软件过一会自动再查"}</div>`;
 }
 function commentCell(t) {
   if (!(t.comment || "").trim()) return "";
@@ -1117,7 +1144,7 @@ function renderTasks() {
         ${(t.live ? t.live.actions : []).map((k) => `<button class="btn sm${k === "publish" ? " primary" : ""}" data-act-task="${t.id}" data-act-kind="${k}">${ACT_NAMES[k]}</button>`).join(" ")}
         ${stuck.has(t.id) ? `<button class="btn sm primary" data-free="${t.account_id}">关掉后台，接着发</button>` : ""}
         <button class="btn sm" data-log="${t.id}">日志</button>
-        ${t.state === "failed" ? `<button class="btn sm" data-retry="${t.id}">重试</button>` : ""}
+        ${markBtns(t)}${t.state === "failed" ? `<button class="btn sm" data-retry="${t.id}">重试</button>` : ""}
         ${canRecomment(t) ? `<button class="btn sm" data-recomment="${t.id}">补发评论</button>` : ""}
       </td>`;
     tb.appendChild(tr);
@@ -1136,6 +1163,7 @@ function renderTasks() {
     await apiTry(`/api/tasks/${b.dataset.recomment}/comment`, { method: "POST" });
     load();
   }));
+  bindMark(tb);
   $$("[data-free]").forEach((b) => (b.onclick = () => freeBacks([Number(b.dataset.free)])));
   $$("[data-act-task]").forEach((b) => (b.onclick = async () => {
     const kind = b.dataset.actKind;
@@ -1146,7 +1174,7 @@ function renderTasks() {
   $$("[data-retry]").forEach((b) => (b.onclick = async () => {
     const old = STATE.tasks.find((x) => x.id === Number(b.dataset.retry));
     if (old && (old.error || "").includes("结果未确认")
-      && !(await askYes("重试", "上次结果未确认，可能已经发出去了。先到平台的作品列表看一眼，确认没有再重试，不然会重复发。", "确认没发出，重试"))) return;
+      && !(await askYes("重试", "软件还没查清楚上次发出去没有。现在重试，可能会重复发一条。等它查出结果再试更稳妥。", "确认没发出，重试"))) return;
     const r = await apiTry(`/api/tasks/${b.dataset.retry}/retry`, { method: "POST" });
     if (r) toast(r.worker ? "已重新排队，会接着发" : "已重新排队，点右上角「启动队列」就会发");
     load();
@@ -1239,7 +1267,7 @@ function renderScope() {
   $$("[data-glist]").forEach((box) => {
     box.innerHTML = `<div class="gt">分组</div>` + groups.map((g) => `<button class="sub${String(g.id) === String(scopeGroup) ? " active" : ""}" data-g="${g.id}"${typeof g.id === "number" ? ` data-ctx-group="${g.id}"` : ""}>
       <span title="${esc(g.name)}">${esc(g.name)}</span><span class="n">${g.n}</span></button>`).join("")
-      + (STATE.groups.length ? "" : `<div class="gt">还没有分组。在「账号管理」点「＋ 分组」</div>`);
+      + (STATE.groups.length ? "" : `<div class="gt">还没有分组。在「账号管理」点「分组」</div>`);
     $$("[data-g]", box).forEach((b) => (b.onclick = () => setScope({ g: b.dataset.g })));
   });
   $$("[data-platbar]").forEach((box) => {
@@ -1563,6 +1591,7 @@ async function loadSettings() {
   SETTINGS = r.settings; WH_KINDS = r.webhook_kinds;
   for (const [id, k] of Object.entries(SET_NUM)) { const el = $("#" + id); el.value = SETTINGS[k]; const rg = r.ranges[k]; if (rg) { el.min = rg[0]; el.max = rg[1]; } }
   for (const [id, k] of Object.entries(SET_BOOL)) $("#" + id).checked = !!SETTINGS[k];
+  showCat();
   $("#setDailyAt").value = SETTINGS.daily_at;
   renderBots(r.max_webhooks);
 }
@@ -1580,7 +1609,7 @@ function renderBots(max) {
       ${b.kind === "qq" || b.kind === "wecom_ai" ? `<button class="btn sm" data-bot-do="listen">${b.openid ? "换会话" : "获取会话"}</button>` : ""}
       <button class="btn sm" data-bot-do="test">发测试消息</button><button class="btn sm" data-bot-do="edit">编辑</button><button class="btn sm danger" data-bot-do="del">删除</button>
       ${botResult[b.id] ? `<div class="res ${botResult[b.id].ok ? "" : "err"}">${esc(botResult[b.id].text)}</div>` : ""}</div>`).join("")
-    || `<div class="hint" style="padding:12px 0">还没有机器人。点「＋ 新增机器人」，选平台、填密钥就能用。</div>`;
+    || `<div class="hint" style="padding:12px 0">还没有机器人。点「新增机器人」，选平台、填密钥就能用。</div>`;
   $$("[data-bot]").forEach((row) => {
     const b = list.find((x) => x.id === row.dataset.bot);
     $("[data-bot-on]", row).onchange = async (e) => { await apiTry("/api/bots", { method: "POST", body: JSON.stringify({ ...b, on: e.target.checked }) }, e.target.checked ? "已打开" : "已关掉，不会再给它发"); loadSettings(); };
@@ -1682,6 +1711,12 @@ async function saveSettings(keys, hintSel) {
 }
 once("#btnSaveRun", () => saveSettings(RUN_KEYS, "#runHint"));
 const NOTIFY_KEYS = Object.values(SET_NUM).filter((k) => !RUN_KEYS.includes(k)).concat(Object.values(SET_BOOL)).filter((k) => k !== "direct_net");
+const showCat = () => $$("[data-cat]").forEach((s) => { s.value = SETTINGS?.category_first || "life"; });
+$$("[data-cat]").forEach((s) => { s.onchange = async () => { // B 站、微博共用一个，改了就存
+  const r = await apiTry("/api/settings", { method: "PUT", body: JSON.stringify({ category_first: s.value }) });
+  if (r) { SETTINGS = r.settings; toast("记住了，B 站和微博都按这个选"); }
+  showCat();
+}; });
 $("#setDirect").onchange = async (e) => { // 这一项改了就存，不用点保存
   if (!(await apiTry("/api/settings", { method: "PUT", body: JSON.stringify({ direct_net: e.target.checked }) }))) e.target.checked = !e.target.checked;
 };
@@ -1858,7 +1893,7 @@ function renderBanners() {
   }
   if (!STATE.accounts.length) {
     items.push(`<div class="banner">第一步：先添加账号并扫码。添加后会打开登录窗口，用手机扫码登录。
-      <button class="btn primary sm" data-act="add">＋ 添加账号</button></div>`);
+      <button class="btn primary sm" data-act="add">添加账号</button></div>`);
   }
   const ids = [...new Set(heldBack().map((t) => t.account_id))];
   if (ids.length) {
@@ -1919,7 +1954,7 @@ $("#btnOpenData").onclick = async () => {
 };
 
 load().then(() => { loadEnv(); refreshPage(); }); // 开着作品 / 监控页重启时，账号数据到了再拉一次
-api("/api/settings").then((r) => { SETTINGS = SETTINGS || r.settings; }).catch(() => {}); // T15：声音开关
+api("/api/settings").then((r) => { SETTINGS = SETTINGS || r.settings; showCat(); }).catch(() => {}); // T15：声音开关
 setInterval(loadEnv, 60000); // 「现在北京时间」每分钟刷新
 setInterval(() => load(true), 4000); // T2：Cookie 失效要在 5 秒内显示「需重扫」
 // 后台标签页的定时器会被浏览器限流到约 1 分钟一次，切回来时立刻刷新，避免显示过期状态

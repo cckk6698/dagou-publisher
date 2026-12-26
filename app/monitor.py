@@ -1,6 +1,6 @@
 """T15：数据监控——什么时候该刷哪个账号、播放规则提醒。真正的同步走 works.sync_account（server 里串行调度）。
 
-四个平台都自动读（0.22.0 起默认开）。用软件发完一条，约 3 分钟后读一次。连续失败时间隔加倍，最多 4 倍。
+四个平台都自动读（0.22.0 起默认开）。用软件发完一条，当场读一次；没核对到的按 verify.CHECKS 再查几次。连续失败时间隔加倍，最多 4 倍。
 抖音 / 快手 / 小红书开得比视频号稀（OTHER）：最快一小时一次，有新作品时半小时一次，设置里填得更密也不听。
 频率（功能对照第 24 项）：每个账号 monitor_min~monitor_max 分钟刷一次；有「新作品」（发表不到 fresh_hours 小时）的账号
 fresh_min~fresh_max 分钟一次。下限写死在 settings.RANGES（30 / 10 分钟），不做每分钟刷新。
@@ -12,7 +12,7 @@ import datetime as dt
 import random
 import time
 
-from . import db, platforms, schedule
+from . import db, platforms, schedule, verify
 
 _last: dict[int, float] = {}    # 账号 → 上次尝试同步的时间（成功失败都算，失败不立刻重来）
 _fails: dict[int, int] = {}     # 账号 → 连续失败次数
@@ -70,6 +70,8 @@ def due_at(aid: int, s: dict, now: float | None = None) -> tuple[float, bool]:
     r = db.q1("SELECT CAST(strftime('%s', MAX(updated_at), 'utc') AS INTEGER) t FROM tasks WHERE account_id=? AND state='done' AND as_draft=0", (aid,))
     if r and r["t"] and r["t"] > last:
         at = min(at, r["t"] + AFTER_POST)
+    if (c := verify.next_check(aid, last)) is not None:   # 刚发的还没核对到，隔一会再查
+        at = min(at, c)
     return at, fresh
 
 

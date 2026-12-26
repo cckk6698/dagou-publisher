@@ -62,6 +62,7 @@ def with_sched(monkeypatch, back=False, name="发布"):
         w = SCHED[code] % bj()[:10] if code == "kuaishou" else SCHED[code]
         body = old(code, mode).replace("<button onclick=\"fetch(", w + "<button onclick=\"window.WHEN=document.querySelector('.when').value;fetch(")
         body = body.replace("body:JSON.stringify({", "body:JSON.stringify({w:window.WHEN,").replace(">发布</button>", f">{name}</button>")
+        body = body.replace("<script>function user(){ ", w + "<script>function user(){ window.WHEN=document.querySelector('.when').value;")
         if back:   # 页面过一会把时间改回去
             body += "<script>setInterval(()=>{let w=document.querySelector('.when');if(w.value.startsWith('202')&&!w.value.startsWith('2020'))setTimeout(()=>w.value='2020-01-01 00:00',2500)},100)</script>"
         return body
@@ -87,8 +88,8 @@ def test_xiaohongshu_schedule_filled_then_user_clicks(rig, monkeypatch):  # noqa
     _, tid = rig["make"]("xiaohongshu", publish_at=when)
 
     async def user():
-        assert "publish" not in creator.live(tid)["actions"] and rig["pubs"] == []
-        await rig["page"].evaluate("[...document.querySelectorAll('button')].pop().click()")
+        assert rig["pubs"] == []
+        await rig["page"].evaluate("user()")
     assert drive(tid, ("ready", user))["ok"]
     assert rig["pubs"][0]["w"] == when
 
@@ -347,11 +348,11 @@ def test_cover_saved_and_picked_per_platform(tmpdb):  # noqa: F811
 
 
 # ---------------- B 站、微博 ----------------
-def test_new_platforms_are_never_clicked_for_the_user(tmpdb):  # noqa: F811
+def test_bilibili_and_weibo_post_by_themselves(tmpdb):  # noqa: F811
     for c in ("bilibili", "weibo"):
-        assert not P[c].one_click
+        assert P[c].one_click
     rows = plan(account_ids=[acc("bilibili"), acc("weibo"), acc("douyin")], asset_ids=[tmpdb["asset"]], title="标题", topics="#一 #二")
-    assert [r["one_click"] for r in rows] == [True, False, False]
+    assert [r["one_click"] for r in rows] == [True, True, True]
     assert all((server.config.ROOT if hasattr(server.config, "ROOT") else __import__("pathlib").Path(server.__file__).parents[1]).joinpath("web", "platforms", f"{c}.svg").is_file() for c in ("bilibili", "weibo"))
 
 

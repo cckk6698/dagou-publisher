@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 
 from . import db, direct, platforms
 
@@ -98,6 +99,8 @@ RULES: list[tuple[str, str, str]] = [   # 报错里有什么 → 为什么、怎
     (r"登录.{0,3}失效|need_scan", "这个账号的登录过期了", "到「账号管理」右键这个账号重新扫码，再点「重试」"),
     (r"软件被关掉|队列被停止", "发到一半，软件被关掉或队列被停止了", "点「重试」会从头再发一遍，发完之前别关软件"),
     (r"窗口被关掉", "发到一半，平台的页面被关掉了", "点「重试」会从头再发一遍"),
+    (r"登记为没发出去", "你登记为没有发出去", "点「重试」会从头再发一遍"),
+    (r"核对过了", "点了发布，但平台没有发出去", "点「重试」会从头再发一遍"),
     (r"安全验证超时|没有完成扫码验证|没有完成.*同意|分钟没有完成", "平台要求本人验证或同意，时间内没有完成", "点「重试」，页面弹出验证时在「正在发布」里完成它"),
     (r"分钟没有点发布|登记为没有发布", "填好了，但没有点发布", "点「重试」，填好后在「正在发布」里点「发布」"),
     (r"素材文件不存在", "找不到视频文件，可能被移动、改名或删除了", "把视频放回原来的位置，或重新拖进来再发"),
@@ -129,8 +132,15 @@ def explain(t: dict) -> dict | None:
         why, todo = "软件在这一步出错了", "先点「重试」；还是不行，把这条的「日志」截图发给我"
     if "演练" in err:
         return {"why": "这是演练，只填写不发布", "sent": "没有发出去", "todo": ""}
+    if name == "视频号" and "窗口被关掉" in err and not unsure:   # 老版本记的，那时没分清是谁点的
+        unsure = True
     if not unsure:
         return {"why": why, "sent": "没有发出去", "todo": todo}
-    sent = "多半没发出去：软件没有点过发布" if "没有点过发布" in err else "不确定，可能已经发出去了"
-    return {"why": why if hit else "点了发布，但没看到平台的成功提示", "sent": sent,
-            "todo": f"先到{name}作品列表看一眼：有就不用管，没有再点「重试」，免得发重"}
+    try:
+        old = time.time() - time.mktime(time.strptime(t.get("updated_at") or "", "%Y-%m-%d %H:%M:%S")) > 2 * 3600
+    except ValueError:
+        old = True
+    maybe = "，多半没有，软件没有点过发布" if "没有点过发布" in err else ""
+    return {"why": why if hit else "没看到平台的成功提示", "unsure": True, "sent": ("没能核对出来" if old else "软件正在自己核对") + maybe,
+            "todo": f"软件没能在{name}作品列表里查清楚。你到平台看一眼，再点「已发布」或「没发布」" if old else
+                    f"软件会隔几分钟到{name}作品列表里找一次，找到了自动改成「已完成」，最晚一小时给结论，先别重试。你已经知道结果的话，直接点「已发布」或「没发布」"}

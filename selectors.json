@@ -211,6 +211,9 @@
     "mark_ai_option": [".mark-tag-options .mark-tag-option:has-text('含AI生成内容')"],
     "mark_ai_text": ["含AI生成内容"],
     "original_dialog_text": ["原创声明须知"],
+    "original_agree": ".original-proto-wrapper .ant-checkbox-wrapper",
+    "original_agree_box": ".original-proto-wrapper .ant-checkbox-input",
+    "original_go": ".weui-desktop-dialog__ft button.weui-desktop-btn_primary",
     "submit_btn": ["发表"],
     "submit_btn_css": ["button.weui-desktop-btn_primary:text-is('发表')"],
     "submit_disabled_class": "weui-desktop-btn_disabled",
@@ -266,6 +269,7 @@
       "[class*=\"modal\"] button:has-text(\"确 认\"), [role=\"dialog\"] button:has-text(\"确 认\")"
     ],
     "publish_name": "发布",
+    "notice": ".ant-message-notice, .ant-notification-notice, .ant-modal-confirm, [class*=\"toast\" i], [role=\"alert\"], .semi-toast",
     "cover_skip": ["暂不设置"],
     "disabled_class": "disabled"
   },
@@ -342,8 +346,25 @@
     "topic_item": "#creator-editor-topic-container .item",
     "uploaded_re": "重新上传|上传成功|替换视频",
     "done_url_re": "creator\\.xiaohongshu\\.com/publish/success",
+    "done_sure": true,
     "login_steps": [".sso-login-wrapper:has(:text(\"短信登录\"):visible) img"],
     "ai_entry": ["添加内容类型声明", "内容类型声明", "笔记内容声明"],
+    "original": {
+      "_note": "2026-12-26 真实页面看过：开关 → 弹窗勾同意 → 声明原创",
+      "card": ".custom-switch-card:has-text(\"原创声明\")",
+      "switch": ".d-switch",
+      "input": "input",
+      "dialog": "div.d-modal:visible:has-text(\"原创声明须知\")",
+      "agree": ".d-checkbox-simulator",
+      "agreed": "input[type=\"checkbox\"]",
+      "go": "button:has-text(\"声明原创\")"
+    },
+    "publish_host": {
+      "_note": "发布按钮封在这个组件里，里面读不到，按画面上红色按钮的位置点",
+      "css": "xhs-publish-btn",
+      "text": "submit-text",
+      "must": {"is-publish": "true", "submit-disabled": "false", "submit-loading": "false"}
+    },
     "cover_hover": "div.cover-plugin-preview div.default",
     "cover_entry": ["div.cover-plugin-preview .cover-edit-entry-text", "div.upload-cover", "div.cover-plugin-preview div.default.pointer"],
     "cover_dialog": "div.d-modal:visible",
@@ -367,6 +388,15 @@
     "tag_input": "input[placeholder*=\"标签\"]",
     "uploaded_re": "上传完成",
     "ai_entry": ["创作声明"],
+    "ai_required": true,
+    "publish_name": "立即投稿",
+    "done_api": ["/x/vu/web/add", "code", 0],
+    "category": {
+      "open": ".video-human-type .select-controller",
+      "value": ".video-human-type .select-item-cont-inserted",
+      "items": ".human-type-list .item-cont-main",
+      "words": {"生活": ["生活兴趣", "生活经验"]}
+    },
     "done_url_re": "member\\.bilibili\\.com/platform/upload-manager",
     "done_text_re": "稿件投递成功|投稿成功",
     "tag_old": ".tag-pre-wrp .label-item-v2-container svg.close",
@@ -382,6 +412,7 @@
     ],
     "cover_ok": ["完成"],
     "cover_empty_text": "添加封面",
+    "cover_need": true,
     "ai_entry_box": "xpath=following::input[contains(@class,\"bcc-select-input-inner\")][1]",
     "ai_value": ".statement-main input.bcc-select-input-inner",
     "sched": {
@@ -405,14 +436,30 @@
   },
   "weibo": {
     "_note": "发布页 2026-12-24 在真实账号上看过，填到发布前，没有点发布。选文件要从它自己的按钮走，直接塞进上传框没有反应",
+    "works": {
+      "list_url": "https://weibo.com/",
+      "mine": ".woo-tab-nav a[href^=\"/u/\"]",
+      "api_path": "/ajax/statuses/mymblog"
+    },
     "login_qr": "img[src*=\"qr.weibo.cn\"]",
     "login_refresh": ":text(\"点击刷新\")",
     "title": "input[placeholder*=\"标题\"]",
     "editor": "textarea[placeholder*=\"有什么新鲜事\"], textarea",
     "uploaded_re": "上传完成|上传成功|重新上传",
     "ai_entry": ["内容声明"],
+    "ai_required": true,
+    "done_api": ["/ajax/statuses/update", "ok", 1],
+    "kind": {"label": "label.woo-radio-main", "input": "input", "name": "原创"},
+    "category": {
+      "open": ".wbpro-select:has([class*=\"_sort1_\"])",
+      "value": ".wbpro-select:has([class*=\"_sort1_\"]) > .woo-box-item-flex",
+      "items": "[class*=\"_sort1_\"] [class*=\"_item1_\"]",
+      "subs": "[class*=\"_sort2_\"] [class*=\"_item2_\"]",
+      "words": {},
+      "sub_words": {"生活": ["生活百科", "日常"], "科普": ["科学科普"], "知识": ["科学科普", "学习教程"]}
+    },
     "done_url_re": "weibo\\.com/upload/(success|history)",
-    "done_text_re": "^\\s*(发布成功|视频发布成功)",
+    "done_text_re": "^\\s*(发布成功|视频发布成功|视频已上传成功，将在转码后发布)",
     "upload_first": "button:has-text(\"上传视频\")",
     "cover_chooser": "a:text-is(\"上传封面\")",
     "cover_dialog": ".wbpro-layer:has(.wb_cropper), .wbpro-layer:has-text(\"编辑封面\")",
